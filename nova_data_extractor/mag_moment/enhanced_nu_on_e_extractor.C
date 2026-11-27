@@ -14,7 +14,8 @@
 // columns, so the analysis cutflow can still be applied at evaluation time
 // (TRAINING_CUTS.md §5).
 //
-// TRIMMED SCHEMA (branch trim-extractor): 53 columns, only those transformer_ee uses;
+// TRIMMED SCHEMA (branch trim-extractor): 56 columns (53 + sampleID, fluxWgt, xsecWgt
+// added 2026-11-26 for the low-energy study), only those transformer_ee uses;
 // see the block above TRUTH_VAR_DEFS. The lead* and weight columns mentioned in this
 // header are no longer written.
 //
@@ -44,6 +45,8 @@
 #include "CAFAna/Cuts/TruthCuts.h"
 #include "CAFAna/Vars/NuoneVars.h"
 #include "CAFAna/Vars/Vars.h"
+#include "CAFAna/Weights/PPFXWeights.h"   // kPPFXFluxCVWgt  (analysis flux CV weight)
+#include "CAFAna/Weights/XsecTunes.h"     // kXSecCVWgt2024  (analysis cross-section CV weight)
 #include "StandardRecord/Proxy/SRProxy.h"
 
 using namespace ana;
@@ -172,6 +175,13 @@ const std::vector<std::pair<std::string, Var>> EXTRA_VAR_DEFS({
     {"subrun",      SIMPLEVAR(hdr.subrun)},
     {"evt",         SIMPLEVAR(hdr.evt)},
     {"subevt",      SIMPLEVAR(hdr.subevt)},
+    // Low-E optimisation (docs/2026-11-26_plan_low_energy_optimisation.md): which sample the
+    // event came from (0 = nu-on-e overlay, 1 = nominal ND background, 2 = nue CC MEC singles),
+    // so a merged file can be split and its composition normalised, and the analysis CV
+    // weights (tech note §2.3), so evaluation can use the analysis weighting. Eval columns only.
+    {"sampleID",    Var([](const caf::SRProxy*) -> double { return 0; })},
+    {"fluxWgt",     VarFromWeight(kPPFXFluxCVWgt)},
+    {"xsecWgt",     VarFromWeight(kXSecCVWgt2024)},
 });
 
 // ---------------------------------------------------------------------------
@@ -298,8 +308,16 @@ const std::vector<std::pair<std::string, MultiVar>> kPng3dVarDefsElastic({
 #undef ELASTIC_SIMPLE_PNG3D_VAR
 #undef ELASTIC_BPF_PNG3D_VAR
 
-void enhanced_nu_on_e_extractor() {
-    CSVMaker maker(DATA, "dataset_transformer_ee_enhanced_nu_on_e.csv");
+// Optional arguments (cafe positional args, ACLiC-compiled): the SAM definition and the output
+// CSV name, e.g. for the calibration-shifted samples of tech note Table 2:
+//   cafe -bq enhanced_nu_on_e_extractor.C \
+//     "prod_caf_R20-11-25-prod5.1reco.g_nd_genie_N1810j0211a_nonswap_fhc_nova_v08_full_calibup_v1_nuone_overlay" \
+//     "dataset_transformer_ee_enhanced_nu_on_e_calibup.csv"
+// Without arguments the nominal sample is written, as before.
+void enhanced_nu_on_e_extractor(std::string dataset = DATA,
+                                std::string outName = "dataset_transformer_ee_enhanced_nu_on_e.csv") {
+    std::cout << "enhanced_nu_on_e_extractor: " << dataset << " -> " << outName << std::endl;
+    CSVMaker maker(dataset, outName);
     // 6 significant digits are exact for every integer column of the trimmed schema (run,
     // subrun, evt, subevt, mode and flags are all < 1e6) and ample for the float inputs.
     // Raise to 10 before adding a column with larger integers (e.g. nuclear PDG codes,

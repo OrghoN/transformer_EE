@@ -180,6 +180,16 @@ def get_loss_function(loss_function_name, output, target, weight=None):
     return loss_function[loss_function_name](output, target, weight)
 
 
+def weight_column(weight, i):
+    """Per-event weight for target i. weight has shape (B, 1) (one weight per event, the
+    default) or (B, n_targets) (config "weight_per_target": true). Returns shape (B,)."""
+    if weight is None:
+        return None
+    if weight.dim() == 2 and weight.shape[1] > 1:
+        return weight[:, i]
+    return torch.squeeze(weight)
+
+
 # complex loss functions utilize base loss functions
 
 
@@ -206,7 +216,7 @@ def linear_combination_loss(output, target, weight=None, **kwargs):
     linear_loss = 0
     for i in range(len(base_loss_names)):
         linear_loss += coefficients[i] * loss_function[base_loss_names[i]](
-            output[:, i], target[:, i], torch.squeeze(weight)
+            output[:, i], target[:, i], weight_column(weight, i)
         )
     return linear_loss
 

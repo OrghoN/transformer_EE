@@ -25,6 +25,7 @@ from .loss import (
     linear_combination_loss,
     abs_invariant_mass_squared_prediction_loss,
     loss_function,  # expose base losses for per‑component tracking
+    weight_column,
 )
 from .loss_track import plot_loss
 from .energy_plots import (
@@ -125,6 +126,13 @@ class MVtrainer:
         # Tracks the best (minimum) validation loss observed so far.
         # For minimization objectives, +inf is the correct scale-independent sentinel.
         self.best_val_loss_sentinel = float("inf")
+        # Optional "model_selection": {"metric": "lowE_passAnaFull_score", "smooth_epochs": 1}.
+        # best_model.zip and early stopping then follow that training_history.csv column
+        # (lower is better) instead of the total validation loss. train_LCL only.
+        sel_cfg = self.input_d.get("model_selection") or {}
+        self.selection_metric = sel_cfg.get("metric")
+        self.selection_smooth = max(1, int(sel_cfg.get("smooth_epochs", 1)))
+        self.best_model_selection_value: float | None = None
         self.best_model_epoch: int | None = None
         self.best_model_val_loss: float | None = None
         self.last_model_epoch: int | None = None
@@ -326,7 +334,7 @@ class MVtrainer:
                 for j, (name, coef) in enumerate(zip(base_loss_names, coeffs)):
                     comp_j = (
                         coef
-                        * loss_function[name](out[:, j], tgt[:, j], torch.squeeze(wgt))
+                        * loss_function[name](out[:, j], tgt[:, j], weight_column(wgt, j))
                         .detach()
                     )
                     comp_sum[j] += comp_j
@@ -437,7 +445,7 @@ class MVtrainer:
                 lcl_loss = linear_combination_loss(out, tgt, weight=wgt, **loss_kwargs)
                 for j, (name, coef) in enumerate(zip(base_loss_names, coeffs)):
                     comp_val_sum[j] += (
-                        coef * loss_function[name](out[:, j], tgt[:, j], torch.squeeze(wgt)).detach()
+                        coef * loss_function[name](out[:, j], tgt[:, j], weight_column(wgt, j)).detach()
                     )
                 val_losses.append(lcl_loss.detach())
                 # physical units (GeV): exp() on log-transformed targets
@@ -672,10 +680,12 @@ class MVtrainer:
 
     def train_LCL_wPredInvMass(self):
         """Hybrid loss training with richer analytics."""
-        if log_target_columns(self.input_d):
+        if (log_target_columns(self.input_d) or self.input_d.get("weight_per_target", False)
+                or self.selection_metric):
             raise NotImplementedError(
-                "target_transform 'log' is only supported by train_LCL (the invariant-mass term "
-                "assumes outputs in physical units)"
+                "target_transform 'log', weight_per_target and model_selection are only supported "
+                "by train_LCL (the invariant-mass term assumes outputs in GeV and one weight per "
+                "event; the low-energy metrics are computed by train_LCL's per-epoch monitoring)"
             )
         loss_kwargs = self.input_d["loss"]["kwargs"]
         base_loss_names = loss_kwargs["base_loss_names"]
@@ -708,7 +718,7 @@ class MVtrainer:
                 for j, (name, coef) in enumerate(zip(base_loss_names, coeffs)):
                     comp_sum[j] += (
                         coef
-                        * loss_function[name](out[:, j], tgt[:, j], torch.squeeze(wgt))
+                        * loss_function[name](out[:, j], tgt[:, j], weight_column(wgt, j))
                         .detach()
                     )
 
@@ -753,7 +763,7 @@ class MVtrainer:
                     for j, (name, coef) in enumerate(zip(base_loss_names, coeffs)):
                         comp_val_sum[j] += (
                             coef
-                            * loss_function[name](out[:, j], tgt[:, j], torch.squeeze(wgt))
+                            * loss_function[name](out[:, j], tgt[:, j], weight_column(wgt, j))
                             .detach()
                         )
 
@@ -801,6 +811,11 @@ class MVtrainer:
                 "epoch": self.best_model_epoch,
                 "validation_loss": self.best_model_val_loss,
                 "filename": best_filename,
+                "selection_metric": self.selection_metric or "valid_loss",
+                "selection_smooth_epochs": self.selection_smooth if self.selection_metric else 1,
+                "selection_value": (
+                    self.best_model_selection_value if self.selection_metric else self.best_model_val_loss
+                ),
             },
             "last_model": {
                 "epoch": self.last_model_epoch,
@@ -833,6 +848,22 @@ class MVtrainer:
                 os.remove(last_model_path)
         self._write_checkpoint_metadata()
 
+    def _selection_series(self) -> List[float]:
+        """Per-epoch values that best_model and early stopping minimise: the validation loss,
+        or (with "model_selection") the configured training_history column, averaged over the
+        last smooth_epochs epochs. NaN entries (e.g. no populated bin) never win."""
+        if not self.selection_metric:
+            return [float(x.detach().cpu().item()) for x in self.valid_loss_list_per_epoch]
+        hist = getattr(self, "epoch_history", [])
+        if hist and self.selection_metric not in hist[-1]:
+            raise KeyError(
+                f"model_selection.metric {self.selection_metric!r} is not a training_history column; "
+                f"available lowE columns: {[k for k in hist[-1] if k.startswith('lowE_')]}"
+            )
+        raw = [float(h[self.selection_metric]) for h in hist]
+        k = self.selection_smooth
+        return [float(np.mean(raw[max(0, i - k + 1): i + 1])) for i in range(len(raw))]
+
     def _should_early_stop(self) -> bool:
         """
         Trigger early stopping when validation loss improvement over the recent
@@ -840,10 +871,13 @@ class MVtrainer:
         """
         if not self.early_stopping_enabled:
             return False
-        if len(self.valid_loss_list_per_epoch) < self.early_stopping_window:
+        series = self._selection_series()
+        if len(series) < self.early_stopping_window:
             return False
 
-        recent = [float(x.detach().cpu().item()) for x in self.valid_loss_list_per_epoch[-self.early_stopping_window :]]
+        recent = series[-self.early_stopping_window :]
+        if not all(math.isfinite(v) for v in recent):
+            return False
         first = recent[0]
         best = min(recent)
         baseline = max(abs(first), 1e-12)
@@ -876,13 +910,17 @@ class MVtrainer:
                 if os.path.exists(stale_path):
                     os.remove(stale_path)
 
-        # best model tracking
-        if current_val_loss < self.best_val_loss_sentinel:
-            self.best_val_loss_sentinel = current_val_loss
+        # best model tracking (validation loss, or the configured model_selection metric)
+        series = self._selection_series()
+        current_sel = series[-1] if series else current_val_loss
+        if math.isfinite(current_sel) and current_sel < self.best_val_loss_sentinel:
+            self.best_val_loss_sentinel = current_sel
             self.best_model_epoch = epoch
             self.best_model_val_loss = current_val_loss
+            self.best_model_selection_value = current_sel
             torch.save(self.net.state_dict(), os.path.join(self.save_path, "best_model.zip"))
-            print(f"model saved with best validation loss: {self.best_val_loss_sentinel:0.4f}")
+            what = self.selection_metric or "validation loss"
+            print(f"model saved with best {what}: {self.best_val_loss_sentinel:0.4f}")
 
         # Keep metadata up to date on every epoch.
         self._write_checkpoint_metadata()

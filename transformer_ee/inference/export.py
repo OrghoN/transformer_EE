@@ -8,6 +8,7 @@ import os
 import torch
 import torch.nn as nn
 
+from transformer_ee.utils.input_transform import log_input_eps, log_input_names
 from transformer_ee.utils.target_transform import log_target_columns
 
 from .load_model_checkpoint import load_model_checkpoint
@@ -60,8 +61,16 @@ class ModelWithNormalization(nn.Module):
         self.scalar_mean = self.scalar_mean[None, :]
         self.scalar_std = self.scalar_std[None, :]
         self.log_mask = _log_output_mask(train_config)[None, :]
+        # optional "log_inputs": log(max(x,0)+eps) on the raw inputs before normalisation,
+        # as in training (utils/input_transform.py)
+        log_names = set(log_input_names(train_config))
+        self.log_eps = log_input_eps(train_config)
+        self.vector_log = torch.tensor([n in log_names for n in train_config["vector"]], dtype=torch.bool)[None, None, :]
+        self.scalar_log = torch.tensor([n in log_names for n in train_config["scalar"]], dtype=torch.bool)[None, :]
 
     def forward(self, vector, scalar):
+        vector = torch.where(self.vector_log, torch.log(torch.clamp(vector, min=0.0) + self.log_eps), vector)
+        scalar = torch.where(self.scalar_log, torch.log(torch.clamp(scalar, min=0.0) + self.log_eps), scalar)
         out = self.ee_model(
             (vector - self.vector_mean) / self.vector_std,
             (scalar - self.scalar_mean) / self.scalar_std,

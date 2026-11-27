@@ -80,6 +80,29 @@ class normalized_noise:
         self.scalar_correction = self._corrections(
             self.config["scalar"] if self.scalar_mode != "none" else [], stats
         )
+        # Inputs in "log_inputs" are stored as z = (log(x + eps) - mean) / std. A physical
+        # factor (1 + delta) is then the additive shift log(1 + delta) / std (exact for x >> eps).
+        log_names = set((config.get("log_inputs") or {}).get("names", []))
+        self.vector_is_log, self.vector_inv_std = self._log_params(self.config["vector"], log_names, stats)
+        self.scalar_is_log, self.scalar_inv_std = self._log_params(
+            self.config["scalar"] if self.scalar_mode != "none" else [], log_names, stats
+        )
+
+    @staticmethod
+    def _log_params(names, log_names, stats):
+        is_log = torch.tensor([n in log_names for n in names], dtype=torch.bool)
+        inv_std = torch.tensor([1.0 / float(stats[n][1]) for n in names]) if names else torch.zeros(0)
+        return is_log, inv_std
+
+    @staticmethod
+    def _shift(selected, epsilon, correction, is_log, inv_std):
+        """Standardised value after a physical factor (1 + epsilon): multiplicative for linear
+        inputs, additive log(1 + epsilon)/std for log inputs (epsilon clamped above -0.99)."""
+        linear = selected + (selected * epsilon + correction * epsilon)
+        if not bool(is_log.any()):
+            return linear
+        logged = selected + torch.log1p(torch.clamp(epsilon, min=-0.99)) * inv_std
+        return torch.where(is_log, logged, linear)
 
     @staticmethod
     def _corrections(names, stats):
@@ -139,7 +162,11 @@ class normalized_noise:
             selected = vector[:, :, self.vector_indices]
             epsilon = vector_noise.to(vector)
             correction = self.vector_correction.to(vector)[None, None, :]
-            shifted = selected + (selected * epsilon + correction * epsilon)
+            shifted = self._shift(
+                selected, epsilon, correction,
+                self.vector_is_log.to(vector.device)[None, None, :],
+                self.vector_inv_std.to(vector)[None, None, :],
+            )
             # Padding is not a real particle. Preserve it exactly in both modes.
             # The legacy implementation also smeared padding, which the model
             # masks out; real coherent entries retain the historical arithmetic.
@@ -176,8 +203,10 @@ class normalized_noise:
 
             correction = self.scalar_correction.to(scalar)[None, :]
             selected = scalar[:, self.scalar_indices]
-            scalar[:, self.scalar_indices] = selected + (
-                selected * epsilon + correction * epsilon
+            scalar[:, self.scalar_indices] = self._shift(
+                selected, epsilon, correction,
+                self.scalar_is_log.to(scalar.device)[None, :],
+                self.scalar_inv_std.to(scalar)[None, :],
             )
 
         return vector, scalar, mask, target, weight

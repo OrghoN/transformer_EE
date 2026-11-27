@@ -26,6 +26,7 @@ from transformer_ee.dataloader.np_reader import (
     split_indices,
     train_statistics,
 )
+from transformer_ee.utils.input_transform import apply_log_inputs_to_arrays
 from transformer_ee.utils.weights import create_weighter
 
 
@@ -61,8 +62,14 @@ class Normalized_Numpy_Dataset(Dataset):  # pylint: disable=C0103
             torch.from_numpy(self.arrays["scalars"][r].copy()),
             torch.from_numpy(mask),
             torch.from_numpy(self.arrays["targets"][r].copy()),
-            torch.tensor([self.weights[r]], dtype=torch.float32),
+            self._weight(r),
         )
+
+    def _weight(self, r):
+        # shape [1] (one weight per event) or [n_target] ("weight_per_target": true)
+        if self.weights.ndim == 2:
+            return torch.from_numpy(self.weights[r].copy())
+        return torch.tensor([self.weights[r]], dtype=torch.float32)
 
     @property
     def extra(self):
@@ -82,7 +89,17 @@ def _event_weights(config, targets, train_rows):
     weighter = create_weighter(config, targets[train_rows, 0].astype(np.float64))
     print("Created weighter from config and data. Type: ", type(weighter))
     w = weighter.getweight(targets[:, 0].astype(np.float64))
-    return np.broadcast_to(np.asarray(w, dtype=np.float32), (n,)).copy()
+    w = np.broadcast_to(np.asarray(w, dtype=np.float32), (n,)).copy()
+    if config.get("weight_per_target", False):
+        # The spectrum weight (built on the first target) applies to the first target's loss
+        # only; the other targets get weight 1. Without this, e.g. the trueE loss of every event
+        # is scaled by its trueLepE bin weight, and events without an electron get whatever
+        # weight the lowest trueLepE bin has.
+        wt = np.ones((n, len(config["target"])), dtype=np.float32)
+        wt[:, 0] = w
+        print("weight_per_target: spectrum weight on", config["target"][0], "only")
+        return wt
+    return w
 
 
 def _freeze_inherited_objects(_worker_id):
@@ -113,6 +130,7 @@ def get_numpy_dataloaders(config: dict):
     n_events = len(arrays["offsets"]) - 1
     train_rows, valid_rows, test_rows = split_indices(n_events, config)
 
+    apply_log_inputs_to_arrays(arrays, config)  # optional "log_inputs"; before the statistics
     stat = train_statistics(arrays, train_rows)
     weights = _event_weights(config, arrays["targets"], train_rows)
     normalize_in_place(arrays, stat)

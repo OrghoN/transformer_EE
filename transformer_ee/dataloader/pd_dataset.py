@@ -4,6 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import Dataset
 
+from transformer_ee.utils.input_transform import log_input_eps, log_input_names, log_transform
 from transformer_ee.utils.weights import create_weighter
 
 
@@ -65,6 +66,17 @@ class pandas_Dataset(Dataset):  # pylint: disable=C0103, W0223
         # convert string to list of float
         for sequence_name in self.config["vector"]:
             self.df[sequence_name] = self.df[sequence_name].apply(string_to_float_list)
+
+        # optional "log_inputs": log(max(x,0)+eps) before statistics/normalisation, the same
+        # transform as the numpy training path (utils/input_transform.py)
+        log_names = log_input_names(self.config)
+        if log_names:
+            eps = log_input_eps(self.config)
+            for name in log_names:
+                if name in self.vectornames:
+                    self.df[name] = self.df[name].apply(lambda v, e=eps: list(log_transform(v, e)))
+                else:
+                    self.df[name] = log_transform(self.df[name].to_numpy(), eps)
 
     def __len__(self):
         return len(self.df)

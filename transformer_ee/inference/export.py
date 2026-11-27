@@ -8,7 +8,30 @@ import os
 import torch
 import torch.nn as nn
 
+from transformer_ee.utils.target_transform import log_target_columns
+
 from .load_model_checkpoint import load_model_checkpoint
+
+
+def _log_output_mask(train_config: dict) -> torch.Tensor:
+    """Bool mask over the outputs that are log-energies ("target_transform": "log")."""
+    mask = torch.zeros(len(train_config["target"]), dtype=torch.bool)
+    for j in log_target_columns(train_config):
+        mask[j] = True
+    return mask
+
+
+class PhysicalOutput(nn.Module):
+    """Wraps a model so that log-energy outputs are returned as exp() (GeV)."""
+
+    def __init__(self, ee_model: nn.Module, log_mask: torch.Tensor):
+        super().__init__()
+        self.ee_model = ee_model
+        self.log_mask = log_mask[None, :]
+
+    def forward(self, vector, scalar, mask):
+        out = self.ee_model(vector, scalar, mask)
+        return torch.where(self.log_mask, torch.exp(out), out)
 
 
 class ModelWithNormalization(nn.Module):
@@ -36,13 +59,16 @@ class ModelWithNormalization(nn.Module):
         self.vector_std = self.vector_std[None, None, :]
         self.scalar_mean = self.scalar_mean[None, :]
         self.scalar_std = self.scalar_std[None, :]
+        self.log_mask = _log_output_mask(train_config)[None, :]
 
     def forward(self, vector, scalar):
-        return self.ee_model(
+        out = self.ee_model(
             (vector - self.vector_mean) / self.vector_std,
             (scalar - self.scalar_mean) / self.scalar_std,
             torch.zeros(vector.shape[0], vector.shape[1], dtype=torch.bool),
         )
+        # physical units: exp() on targets trained with "target_transform": "log"
+        return torch.where(self.log_mask, torch.exp(out), out)
 
 
 def export_model(model_dir: str):
@@ -56,6 +82,12 @@ def export_model(model_dir: str):
     net = load_model_checkpoint(model_dir)
     net = net.cpu()  # Export to CPU
     net.eval()
+    with open(os.path.join(model_dir, "input.json"), encoding="UTF-8", mode="r") as fc:
+        train_config = json.load(fc)
+    log_mask = _log_output_mask(train_config)
+    if bool(log_mask.any()):
+        # outputs of log-transformed targets are converted to GeV inside the exported model
+        net = PhysicalOutput(net, log_mask)
     script_model = torch.jit.script(net)
     script_model.save(os.path.join(model_dir, "cpu_model.pt"))
     print("Model without input normalization exported to TorchScript.")

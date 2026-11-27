@@ -109,12 +109,61 @@ def masked_MAPE_loss(output, target, weight=None):
     return term.sum() / n
 
 
+def _masked_log_residual(output, target):
+    """(output - log(target)) and the mask target > 0. output is the predicted log-energy
+    (config "target_transform": "log"). Masked entries use log(1) = 0 so no inf/nan enters the
+    graph."""
+    mask = target > 0
+    safe_target = torch.where(mask, target, torch.ones_like(target))
+    return output - torch.log(safe_target), mask
+
+
+def _masked_mean(term, mask, weight):
+    if weight is not None:
+        term = weight * term
+    term = torch.where(mask, term, torch.zeros_like(term))
+    n = mask.sum()
+    if n == 0:
+        return term.sum() * 0.0
+    return term.sum() / n
+
+
+def masked_log_L1_loss(output, target, weight=None):
+    """
+    L1 loss in log-energy: |output - log(target)|, ignoring entries with target <= 0.
+    output must be the predicted log-energy (use with "target_transform": {name: "log"}).
+    The minimiser is the median of log(target), i.e. median(E_pred / E_true) = 1, whereas
+    MAPE's minimiser is the 1/target-weighted median, which lies below the median wherever the
+    resolution is wide. Same masking/normalisation convention as masked_MAPE_loss.
+    """
+    r, mask = _masked_log_residual(output, target)
+    return _masked_mean(torch.abs(r), mask, weight)
+
+
+LOG_HUBER_DELTA = 0.1  # in log-energy, i.e. about 10 %
+
+
+def masked_log_huber_loss(output, target, weight=None):
+    """
+    Huber loss in log-energy (quadratic for |r| < LOG_HUBER_DELTA, linear beyond), ignoring
+    entries with target <= 0. Fallback for masked_log_L1_loss if L1 trains slowly; note that
+    its core targets the mean rather than the median of log(target).
+    """
+    r, mask = _masked_log_residual(output, target)
+    a = torch.abs(r)
+    d = LOG_HUBER_DELTA
+    term = torch.where(a < d, 0.5 * a * a / d, a - 0.5 * d)
+    return _masked_mean(term, mask, weight)
+
+
 # add base loss functions to loss_function dictionary
 loss_function = {
     "mean squared error": MSE_loss,
     "mean absolute error": MAE_loss,
     "mean absolute percentage error": MAPE_loss,
     "masked mean absolute percentage error": masked_MAPE_loss,
+    "masked log absolute error": masked_log_L1_loss,
+    "masked log huber": masked_log_huber_loss,
     "mean absolute cubic error": MACE_loss,
     "shifted mean squared error": MSE_loss_shifted,
     "shifted mean absolute error": MAE_loss_shifted,

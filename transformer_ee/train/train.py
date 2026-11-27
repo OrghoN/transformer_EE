@@ -15,6 +15,11 @@ from transformer_ee.dataloader.load import get_train_valid_test_dataloader
 from transformer_ee.logger.train_logger import BaseLogger
 from transformer_ee.model import create_model
 from transformer_ee.utils import get_gpu, hash_dict
+from transformer_ee.utils.target_transform import (
+    check_loss_consistency,
+    log_target_columns,
+    to_physical,
+)
 
 from .loss import (
     linear_combination_loss,
@@ -113,7 +118,9 @@ class MVtrainer:
             self.testloader,
             self.train_set_stat,
         ) = get_train_valid_test_dataloader(input_d)
+        check_loss_consistency(self.input_d)
         self.net = create_model(self.input_d).to(self.gpu_device)
+        self._init_log_output_bias()
         self.optimizer = create_optimizer(self.input_d, self.net)
         # Tracks the best (minimum) validation loss observed so far.
         # For minimization objectives, +inf is the correct scale-independent sentinel.
@@ -210,6 +217,36 @@ class MVtrainer:
     # ------------------------------------------------------------------
     # core training loops – LCL only
     # ------------------------------------------------------------------
+
+    def _init_log_output_bias(self):
+        """For targets with "target_transform": "log", start the output bias at the training
+        median of log(target) so the first epoch does not have to learn the overall scale.
+        Only possible when the training dataset exposes its targets (numpy path); skipped
+        otherwise."""
+        cols = log_target_columns(self.input_d)
+        if not cols:
+            return
+        ds = self.trainloader.dataset
+        arrays, rows = getattr(ds, "arrays", None), getattr(ds, "rows", None)
+        if not isinstance(arrays, dict) or "targets" not in arrays or rows is None:
+            print("[INFO] log targets: training targets not accessible, output bias not initialised")
+            return
+        if getattr(self.net, "use_new_head", False):
+            layer = self.net.new_head[-1]
+        else:
+            layer = getattr(self.net, "linear3", None)
+        if layer is None or getattr(layer, "bias", None) is None:
+            print("[INFO] log targets: no output bias found, not initialised")
+            return
+        tgt = arrays["targets"][rows]
+        with torch.no_grad():
+            for j in cols:
+                t = tgt[:, j].astype(np.float64)
+                t = t[np.isfinite(t) & (t > 0)]
+                if t.size:
+                    layer.bias[j] = float(np.median(np.log(t)))
+                    print(f"[INFO] log target {self.input_d['target'][j]}: output bias set to "
+                          f"median log E = {float(layer.bias[j]):+.3f}")
 
     def _check_tensor(self, name: str, t: torch.Tensor, max_print: int = 3):
         """Debug helper: print NaN/Inf and basic stats for a tensor."""
@@ -386,7 +423,8 @@ class MVtrainer:
 
         Returns (mean LCL loss, per-component loss, predictions, targets); predictions and
         targets are CPU numpy arrays of shape (n_valid, n_targets) in physical units (the
-        targets are not normalised by the dataset).
+        targets are not normalised by the dataset; log-transformed outputs are converted with
+        to_physical).
         """
         self.net.eval()
         val_losses = []
@@ -402,7 +440,8 @@ class MVtrainer:
                         coef * loss_function[name](out[:, j], tgt[:, j], torch.squeeze(wgt)).detach()
                     )
                 val_losses.append(lcl_loss.detach())
-                outs.append(out.detach().cpu().numpy())
+                # physical units (GeV): exp() on log-transformed targets
+                outs.append(to_physical(out.detach(), self.input_d).cpu().numpy())
                 tgts.append(tgt.detach().cpu().numpy())
         return (
             torch.mean(torch.tensor(val_losses)),
@@ -633,6 +672,11 @@ class MVtrainer:
 
     def train_LCL_wPredInvMass(self):
         """Hybrid loss training with richer analytics."""
+        if log_target_columns(self.input_d):
+            raise NotImplementedError(
+                "target_transform 'log' is only supported by train_LCL (the invariant-mass term "
+                "assumes outputs in physical units)"
+            )
         loss_kwargs = self.input_d["loss"]["kwargs"]
         base_loss_names = loss_kwargs["base_loss_names"]
         coeffs = loss_kwargs["coefficients"]
@@ -913,7 +957,7 @@ class MVtrainer:
         with torch.inference_mode():
             for batch in self.testloader:
                 vec, sca, msk, tgt = [x.to(self.gpu_device) for x in batch[:4]]
-                out = self.net.forward(vec, sca, msk)
+                out = to_physical(self.net.forward(vec, sca, msk), self.input_d)  # GeV
                 trueval.append(tgt.detach().cpu().numpy())
                 prediction.append(out.detach().cpu().numpy())
 

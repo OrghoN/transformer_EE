@@ -8,6 +8,8 @@ import os
 import json
 import pandas as pd
 import torch
+
+from transformer_ee.utils.target_transform import to_physical
 import numpy as np
 import time
 from transformer_ee.utils import get_gpu
@@ -117,7 +119,8 @@ class Predictor:
                 )
                 prediction.append((Netout.detach().cpu().numpy()))
                 batch_times.append(time.perf_counter() - batch_start)
-        prediction = np.concatenate(prediction)
+        # physical units: exp() on targets trained with "target_transform": "log"
+        prediction = to_physical(np.concatenate(prediction), self.train_config)
         if return_batch_times:
             return prediction, batch_times, batch_sizes
         return prediction

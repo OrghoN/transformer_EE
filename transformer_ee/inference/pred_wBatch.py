@@ -10,6 +10,7 @@ import pandas as pd
 import torch
 import numpy as np
 from transformer_ee.utils import get_gpu
+from transformer_ee.utils.target_transform import to_physical
 from transformer_ee.dataloader.pd_dataset import Normalized_pandas_Dataset_with_cache
 from .load_model_checkpoint import load_model_checkpoint
 
@@ -68,5 +69,6 @@ class Predictor:
                     vector_valid_batch, scalar_valid_batch, mask_valid_batch
                 )
                 prediction.append((Netout.detach().cpu().numpy()))
-        prediction = np.concatenate(prediction)
+        # physical units: exp() on targets trained with "target_transform": "log"
+        prediction = to_physical(np.concatenate(prediction), self.train_config)
         return prediction

@@ -506,7 +506,8 @@ class MVtrainer:
 
     def _plot_energy_dependence(self, epoch_pos, val_out, val_tgt):
         """Per target, binned in true energy: median percent error of the model and of the
-        standard reco estimators on the validation set, as 1D histograms.
+        standard reco estimators on the validation set, as 1D histograms with asymmetric
+        interquartile-range (25th-75th percentile) error bars.
 
         Two figures per target, overwritten every epoch (like loss.png):
             save_path/energy_dependence_<target>.png       full range, 0 to max true energy

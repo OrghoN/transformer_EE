@@ -12,6 +12,13 @@ for every estimator (the transformer and each standard estimator) we plot
 as a 1D histogram (one step line per estimator). 0 % means that half the events in the bin are
 over-estimated and half are under-estimated.
 
+Each bin also carries an error bar spanning the interquartile range (IQR) of the percent error:
+from the 25th to the 75th percentile. The bar is drawn around the median and is asymmetric when the
+error distribution in the bin is skewed (e.g. a long under-estimation tail from missed energy).
+It shows the event-by-event spread (half of the events lie inside it), NOT the statistical
+uncertainty on the median. The markers of the different estimators are offset slightly in x
+within each bin so that their bars do not overlap.
+
 Two binnings are drawn per target:
     full : the whole true-energy range of the validation set, 0 to max (coarse bins)
     lowE : 0 to 1.5 GeV with finer bins, where the magnetic-moment signal lives
@@ -41,6 +48,9 @@ _LINESTYLES = ["-", "--", "-.", ":"]
 
 MIN_EVENTS_PER_BIN = 20
 
+IQR_LO_PCT = 25.0       # lower end of the error bar (percentile of the percent error)
+IQR_HI_PCT = 75.0       # upper end of the error bar
+
 N_BINS_FULL = 25        # bins over the full range [0, max true energy]
 LOW_E_MAX_GEV = 1.5     # upper edge of the low-energy plot
 LOW_E_BIN_GEV = 0.05    # bin width of the low-energy plot (30 bins)
@@ -62,11 +72,14 @@ def low_energy_bin_edges(e_max: float = LOW_E_MAX_GEV, width: float = LOW_E_BIN_
 
 def binned_median_pct_error(true: np.ndarray, est: np.ndarray, edges: Sequence[float],
                             min_count: int = MIN_EVENTS_PER_BIN) -> Dict[str, np.ndarray]:
-    """Per true-energy bin: number of events and median of 100 * (est - true) / true.
-    Bins with fewer than min_count events get NaN. Events outside the edges are ignored."""
+    """Per true-energy bin: number of events, and the 25th, 50th (median) and 75th percentiles
+    of 100 * (est - true) / true. Bins with fewer than min_count events get NaN.
+    Events outside the edges are ignored."""
     edges = np.asarray(edges, dtype=float)
     n_bins = len(edges) - 1
     med = np.full(n_bins, np.nan)
+    q_lo = np.full(n_bins, np.nan)
+    q_hi = np.full(n_bins, np.nan)
     idx = np.digitize(true, edges) - 1
     idx[true == edges[-1]] = n_bins - 1          # include the upper edge in the last bin
     counts = np.zeros(n_bins, dtype=int)
@@ -75,8 +88,9 @@ def binned_median_pct_error(true: np.ndarray, est: np.ndarray, edges: Sequence[f
         n = int(sel.sum())
         counts[b] = n
         if n >= min_count:
-            med[b] = 100.0 * np.median((est[sel] - true[sel]) / true[sel])
-    return {"n": counts, "median_pct_err": med}
+            pct = 100.0 * (est[sel] - true[sel]) / true[sel]
+            q_lo[b], med[b], q_hi[b] = np.percentile(pct, [IQR_LO_PCT, 50.0, IQR_HI_PCT])
+    return {"n": counts, "median_pct_err": med, "q25_pct_err": q_lo, "q75_pct_err": q_hi}
 
 
 def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
@@ -85,7 +99,8 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
                            min_count: int = MIN_EVENTS_PER_BIN) -> List[Dict]:
     """
     Draw one figure for one target and one binning: a panel per event selection, each a 1D
-    histogram of the median percent error vs true energy, one step line per estimator.
+    histogram of the median percent error vs true energy, one step line per estimator, with
+    asymmetric error bars spanning the interquartile range (25th-75th percentile) in each bin.
 
     true        : true values of the target, shape (n,)
     estimators  : label -> estimated values, shape (n,); the first entry is the model
@@ -110,17 +125,29 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
         in_range = mask & (true >= edges[0]) & (true <= edges[-1])
         ax.axhline(0.0, color="#555555", lw=1.0, ls="--")
 
+        n_est = len(estimators)
+        centres = 0.5 * (edges[:-1] + edges[1:])
+        widths = np.diff(edges)
         for k, (label, est) in enumerate(estimators.items()):
             res = binned_median_pct_error(true[mask], est[mask], edges, min_count)
-            ax.stairs(res["median_pct_err"], edges, color=_COLOURS[k % len(_COLOURS)],
-                      ls=_LINESTYLES[k % len(_LINESTYLES)], lw=2.0, label=label,
-                      baseline=None)
+            colour = _COLOURS[k % len(_COLOURS)]
+            med = res["median_pct_err"]
+            ax.stairs(med, edges, color=colour, ls=_LINESTYLES[k % len(_LINESTYLES)], lw=2.0,
+                      label=f"{label} (median, bars: IQR)", baseline=None)
+            # IQR bars, asymmetric about the median; spread the estimators across the middle
+            # half of each bin so their bars do not sit on top of each other
+            x = centres + widths * 0.5 * ((k + 0.5) / n_est - 0.5)
+            ok = np.isfinite(med)
+            yerr = np.vstack([med[ok] - res["q25_pct_err"][ok], res["q75_pct_err"][ok] - med[ok]])
+            ax.errorbar(x[ok], med[ok], yerr=yerr, fmt="o", ms=2.5, color=colour,
+                        elinewidth=1.0, capsize=1.5, lw=0)
             for b in range(len(edges) - 1):
                 rows.append({
                     "epoch": float(epoch), "target": target, "range": range_label,
                     "selection": sel_name, "estimator": label,
                     "bin_lo": edges[b], "bin_hi": edges[b + 1],
                     "n": int(res["n"][b]), "median_pct_err": res["median_pct_err"][b],
+                    "q25_pct_err": res["q25_pct_err"][b], "q75_pct_err": res["q75_pct_err"][b],
                 })
 
         ax.set_title(f"{sel_name}  (N = {int(in_range.sum())} in range)", fontsize="medium")
@@ -128,13 +155,13 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
         ax.set_xlim(edges[0], edges[-1])
         ax.grid(True, ls=":", lw=0.5, alpha=0.6)
         if c == 0:
-            ax.set_ylabel("median percent error: 100 x (est - true) / true [%]")
+            ax.set_ylabel("percent error 100 x (est - true) / true [%]\nmedian, bars: 25th-75th pct")
             ax.legend(fontsize="small")
 
     width = edges[1] - edges[0]
     fig.suptitle(
         f"Validation set, {target}: {edges[0]:g}-{edges[-1]:g} GeV, {width:g} GeV bins - "
-        f"after epoch {epoch:.0f}\n(bins with fewer than {min_count} events are not drawn)",
+        f"after epoch {epoch:.0f}\n(bars: interquartile range, 25th-75th percentile; bins with fewer than {min_count} events are not drawn)",
         fontsize="medium",
     )
     fig.tight_layout()

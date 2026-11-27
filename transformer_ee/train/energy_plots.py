@@ -169,3 +169,52 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
     fig.savefig(out_file, dpi=150)
     plt.close(fig)
     return rows
+
+
+# ------------------------------------------------------------------------------------------
+# Low-energy figure of merit (used for monitoring and, optionally, for model selection)
+# ------------------------------------------------------------------------------------------
+
+LOW_E_SCORE_RANGE = (0.3, 1.5)   # GeV, the part of the nu-e recoil spectrum the analysis uses
+LOW_E_SCORE_BIN_GEV = 0.1
+
+
+def low_energy_score(true: np.ndarray, pred: np.ndarray, mask: np.ndarray = None,
+                     lo: float = LOW_E_SCORE_RANGE[0], hi: float = LOW_E_SCORE_RANGE[1],
+                     width: float = LOW_E_SCORE_BIN_GEV, min_count: int = MIN_EVENTS_PER_BIN,
+                     bias_weight: float = 1.0) -> Dict[str, float]:
+    """
+    Resolution and bias of one estimator in [lo, hi) GeV of true energy, in bins of `width`.
+
+    Per bin, from the percent error 100 * (pred - true) / true of the events with
+    mask & (true > 0) & finite pred:
+        res = IQR / 2 = (q75 - q25) / 2      (spread, robust)
+        bias = median
+    Returned (all in percent, NaN when no bin has min_count events):
+        res_iqr  : mean over bins of res
+        abs_bias : mean over bins of |bias|
+        score    : res_iqr + bias_weight * abs_bias   (lower is better)
+        n_bins   : number of bins that entered the means
+    Bins are weighted equally (not by their number of events), so the lowest-energy bins count
+    as much as the populated ones.
+    """
+    true = np.asarray(true, dtype=float)
+    pred = np.asarray(pred, dtype=float)
+    sel = np.isfinite(true) & np.isfinite(pred) & (true > 0)
+    if mask is not None:
+        sel &= np.asarray(mask, dtype=bool)
+    n_bins = int(round((hi - lo) / width))
+    edges = np.linspace(lo, lo + n_bins * width, n_bins + 1)
+    res = binned_median_pct_error(true[sel], pred[sel], edges, min_count)
+    ok = np.isfinite(res["median_pct_err"])
+    if not np.any(ok):
+        nan = float("nan")
+        return {"res_iqr": nan, "abs_bias": nan, "score": nan, "n_bins": 0}
+    r = 0.5 * (res["q75_pct_err"][ok] - res["q25_pct_err"][ok])
+    b = np.abs(res["median_pct_err"][ok])
+    return {
+        "res_iqr": float(np.mean(r)),
+        "abs_bias": float(np.mean(b)),
+        "score": float(np.mean(r) + bias_weight * np.mean(b)),
+        "n_bins": int(ok.sum()),
+    }

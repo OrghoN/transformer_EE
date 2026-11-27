@@ -24,8 +24,11 @@ from .loss import (
 from .loss_track import plot_loss
 from .energy_plots import (
     DEFAULT_RECO_ESTIMATORS,
+    LOW_E_SCORE_BIN_GEV,
+    LOW_E_SCORE_RANGE,
     full_range_bin_edges,
     low_energy_bin_edges,
+    low_energy_score,
     plot_energy_dependence,
 )
 from .optimizer import create_optimizer
@@ -447,6 +450,7 @@ class MVtrainer:
         for j, name in enumerate(target_names):
             for k, v in self._accuracy_metrics(val_out[:, j], val_tgt[:, j]).items():
                 row[f"{name}_{k}"] = v
+        row.update(self._low_energy_metrics(val_out, val_tgt))
         self.epoch_history.append(row)
 
         hist = self.epoch_history
@@ -485,12 +489,68 @@ class MVtrainer:
             f"{name}: bias {row[f'{name}_median']:+.4f}, res68 {row[f'{name}_q68']:.4f}"
             for name in target_names
         )
+        for key in ("lowE_passAnaFull_score", "lowE_all_score"):
+            if key in row:
+                summary += f", {key} {row[key]:.3f}"
+                break
         mem = _memory_in_use_gib()
         mem_txt = f" | host memory {mem:.2f} GiB" if mem is not None else ""
         print(
             f"[epoch {epoch_pos:.0f} done] train_loss: {row['train_loss']:0.4f}, "
             f"valid_loss: {row['valid_loss']:0.4f} | {summary}{mem_txt}"
         )
+
+    def _low_energy_metrics(self, val_out, val_tgt) -> Dict[str, float]:
+        """Low-energy figure of merit of one target (default trueLepE) on the validation set:
+        per 0.1 GeV bin in 0.3-1.5 GeV, IQR/2 and |median| of the percent error, averaged over
+        bins (see energy_plots.low_energy_score). Columns lowE_<selection>_{res_iqr,abs_bias,
+        score} for the selections all, passAnaFull and passAnaFull_nuoneSig (when the eval
+        columns exist). On the first call, the same numbers for the standard reco estimators
+        are written to reco_reference.json (they do not change between epochs).
+
+        Config (optional): "lowE_metric": {"target": "trueLepE", "range": [0.3, 1.5],
+        "bin_width": 0.1, "bias_weight": 1.0}.
+        """
+        names = list(self.input_d["target"])
+        cfg = self.input_d.get("lowE_metric", {})
+        tname = cfg.get("target", "trueLepE" if "trueLepE" in names else names[0])
+        if tname not in names:
+            return {}
+        j = names.index(tname)
+        lo, hi = cfg.get("range", LOW_E_SCORE_RANGE)
+        kw = {
+            "lo": float(lo), "hi": float(hi),
+            "width": float(cfg.get("bin_width", LOW_E_SCORE_BIN_GEV)),
+            "bias_weight": float(cfg.get("bias_weight", 1.0)),
+        }
+
+        extra = self._valid_eval_columns()
+        n_valid = len(val_tgt)
+        selections = {"all": np.ones(n_valid, dtype=bool)}
+        if "passAnaFull" in extra and len(extra["passAnaFull"]) == n_valid:
+            selections["passAnaFull"] = extra["passAnaFull"] > 0.5
+            if "isNuoneSig" in extra and len(extra["isNuoneSig"]) == n_valid:
+                selections["passAnaFull_nuoneSig"] = selections["passAnaFull"] & (extra["isNuoneSig"] > 0.5)
+
+        true = val_tgt[:, j].astype(np.float64)
+        row: Dict[str, float] = {}
+        for sel_name, mask in selections.items():
+            sc = low_energy_score(true, val_out[:, j].astype(np.float64), mask, **kw)
+            for k in ("res_iqr", "abs_bias", "score"):
+                row[f"lowE_{sel_name}_{k}"] = sc[k]
+
+        if not getattr(self, "_reco_reference_written", False):
+            reco_cfg = self.input_d.get("reco_comparison", DEFAULT_RECO_ESTIMATORS)
+            ref = {"target": tname, **kw, "estimators": {}}
+            for col in reco_cfg.get(tname, []):
+                if col in extra and len(extra[col]) == n_valid:
+                    ref["estimators"][col] = {
+                        s: low_energy_score(true, extra[col], m, **kw) for s, m in selections.items()
+                    }
+            with open(os.path.join(self.save_path, "reco_reference.json"), "w") as f:
+                json.dump(ref, f, indent=2)
+            self._reco_reference_written = True
+        return row
 
     def _valid_eval_columns(self) -> Dict[str, np.ndarray]:
         """Raw config "eval_columns" of the validation set (row order = validloader order,

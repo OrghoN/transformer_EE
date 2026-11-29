@@ -19,9 +19,16 @@ It shows the event-by-event spread (half of the events lie inside it), NOT the s
 uncertainty on the median. The markers of the different estimators are offset slightly in x
 within each bin so that their bars do not overlap.
 
-Two binnings are drawn per target:
-    full : the whole true-energy range of the validation set, 0 to max (coarse bins)
-    lowE : 0 to 1.5 GeV with finer bins, where the magnetic-moment signal lives
+Three binnings are drawn per target:
+    full  : the whole true-energy range of the validation set, 0 to max (coarse bins)
+    lowE  : 0 to 1.5 GeV with finer bins, where the magnetic-moment signal lives
+    focus : 0.2 to 1.5 GeV, same 0.05 GeV bins as lowE; drops the sub-threshold bins below
+            0.2 GeV (regression toward the mean, +20-40 %) so the y-axis resolves the region the
+            analysis uses (shower energy >= 0.3 GeV)
+
+The drawing is separate from the binning (draw_energy_dependence), so a figure can be redrawn
+from the binned numbers in energy_dependence.csv without the model or the data, in exactly the
+same style: see plotting/energy_dependence_from_csv.py.
 
 Only events with E_true > 0 and a finite value for every estimator are used, so all estimators
 are compared on exactly the same events. The statistics are unweighted (natural spectrum).
@@ -54,6 +61,8 @@ IQR_HI_PCT = 75.0       # upper end of the error bar
 N_BINS_FULL = 25        # bins over the full range [0, max true energy]
 LOW_E_MAX_GEV = 1.5     # upper edge of the low-energy plot
 LOW_E_BIN_GEV = 0.05    # bin width of the low-energy plot (30 bins)
+FOCUS_E_MIN_GEV = 0.2   # lower edge of the focus plot
+FOCUS_E_MAX_GEV = 1.5   # upper edge of the focus plot (26 bins of LOW_E_BIN_GEV)
 
 
 def full_range_bin_edges(true: np.ndarray, n_bins: int = N_BINS_FULL) -> np.ndarray:
@@ -68,6 +77,14 @@ def low_energy_bin_edges(e_max: float = LOW_E_MAX_GEV, width: float = LOW_E_BIN_
     """Linear bins of the given width from 0 to e_max GeV."""
     n_bins = int(round(e_max / width))
     return np.linspace(0.0, e_max, n_bins + 1)
+
+
+def focus_bin_edges(e_min: float = FOCUS_E_MIN_GEV, e_max: float = FOCUS_E_MAX_GEV,
+                    width: float = LOW_E_BIN_GEV) -> np.ndarray:
+    """Linear bins of the given width from e_min to e_max GeV (0.2-1.5 GeV by default). With the
+    defaults these are exactly the lowE bins above 0.2 GeV."""
+    n_bins = int(round((e_max - e_min) / width))
+    return np.linspace(e_min, e_max, n_bins + 1)
 
 
 def binned_median_pct_error(true: np.ndarray, est: np.ndarray, edges: Sequence[float],
@@ -106,7 +123,7 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
     estimators  : label -> estimated values, shape (n,); the first entry is the model
     selections  : label -> boolean mask, shape (n,), e.g. {"all validation": ..., "passAnaFull": ...}
     out_file    : path the figure is written to (overwritten every epoch)
-    range_label : name of the binning, e.g. "full" or "lowE" (goes into the CSV rows)
+    range_label : name of the binning, e.g. "full", "lowE" or "focus" (goes into the CSV rows)
 
     Returns the binned numbers as a list of rows (for a CSV).
     """
@@ -115,32 +132,16 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
     for v in estimators.values():
         good &= np.isfinite(v)
 
-    n_cols = len(selections)
-    fig, axes = plt.subplots(1, n_cols, figsize=(6.5 * n_cols, 4.8), sharey=True, squeeze=False)
+    binned: Dict[str, Dict[str, Dict[str, np.ndarray]]] = {}
+    n_in_range: Dict[str, int] = {}
     rows: List[Dict] = []
-
-    for c, (sel_name, sel_mask) in enumerate(selections.items()):
-        ax = axes[0, c]
+    for sel_name, sel_mask in selections.items():
         mask = good & sel_mask
-        in_range = mask & (true >= edges[0]) & (true <= edges[-1])
-        ax.axhline(0.0, color="#555555", lw=1.0, ls="--")
-
-        n_est = len(estimators)
-        centres = 0.5 * (edges[:-1] + edges[1:])
-        widths = np.diff(edges)
-        for k, (label, est) in enumerate(estimators.items()):
+        n_in_range[sel_name] = int((mask & (true >= edges[0]) & (true <= edges[-1])).sum())
+        binned[sel_name] = {}
+        for label, est in estimators.items():
             res = binned_median_pct_error(true[mask], est[mask], edges, min_count)
-            colour = _COLOURS[k % len(_COLOURS)]
-            med = res["median_pct_err"]
-            ax.stairs(med, edges, color=colour, ls=_LINESTYLES[k % len(_LINESTYLES)], lw=2.0,
-                      label=f"{label} (median, bars: IQR)", baseline=None)
-            # IQR bars, asymmetric about the median; spread the estimators across the middle
-            # half of each bin so their bars do not sit on top of each other
-            x = centres + widths * 0.5 * ((k + 0.5) / n_est - 0.5)
-            ok = np.isfinite(med)
-            yerr = np.vstack([med[ok] - res["q25_pct_err"][ok], res["q75_pct_err"][ok] - med[ok]])
-            ax.errorbar(x[ok], med[ok], yerr=yerr, fmt="o", ms=2.5, color=colour,
-                        elinewidth=1.0, capsize=1.5, lw=0)
+            binned[sel_name][label] = res
             for b in range(len(edges) - 1):
                 rows.append({
                     "epoch": float(epoch), "target": target, "range": range_label,
@@ -150,7 +151,51 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
                     "q25_pct_err": res["q25_pct_err"][b], "q75_pct_err": res["q75_pct_err"][b],
                 })
 
-        ax.set_title(f"{sel_name}  (N = {int(in_range.sum())} in range)", fontsize="medium")
+    draw_energy_dependence(binned, edges, out_file, target=target, epoch=epoch,
+                           n_in_range=n_in_range, min_count=min_count)
+    return rows
+
+
+def draw_energy_dependence(binned: Dict[str, Dict[str, Dict[str, np.ndarray]]],
+                           edges: Sequence[float], out_file: str, *, target: str, epoch: float,
+                           n_in_range: Dict[str, int], min_count: int = MIN_EVENTS_PER_BIN,
+                           sample_label: str = "Validation set") -> None:
+    """
+    Draw the figure from already-binned numbers (the plotting half of plot_energy_dependence).
+
+    binned      : selection -> estimator -> {"median_pct_err", "q25_pct_err", "q75_pct_err"},
+                  arrays of len(edges) - 1 (NaN = bin not drawn); one panel per selection, the
+                  estimators in the given order (the model first)
+    n_in_range  : selection -> number of events inside [edges[0], edges[-1]] (panel title)
+    """
+    edges = np.asarray(edges, dtype=float)
+    n_cols = len(binned)
+    fig, axes = plt.subplots(1, n_cols, figsize=(6.5 * n_cols, 4.8), sharey=True, squeeze=False)
+
+    for c, (sel_name, per_est) in enumerate(binned.items()):
+        ax = axes[0, c]
+        ax.axhline(0.0, color="#555555", lw=1.0, ls="--")
+
+        n_est = len(per_est)
+        centres = 0.5 * (edges[:-1] + edges[1:])
+        widths = np.diff(edges)
+        for k, (label, res) in enumerate(per_est.items()):
+            colour = _COLOURS[k % len(_COLOURS)]
+            med = np.asarray(res["median_pct_err"], dtype=float)
+            q_lo = np.asarray(res["q25_pct_err"], dtype=float)
+            q_hi = np.asarray(res["q75_pct_err"], dtype=float)
+            ax.stairs(med, edges, color=colour, ls=_LINESTYLES[k % len(_LINESTYLES)], lw=2.0,
+                      label=f"{label} (median, bars: IQR)", baseline=None)
+            # IQR bars, asymmetric about the median; spread the estimators across the middle
+            # half of each bin so their bars do not sit on top of each other
+            x = centres + widths * 0.5 * ((k + 0.5) / n_est - 0.5)
+            ok = np.isfinite(med)
+            yerr = np.vstack([med[ok] - q_lo[ok], q_hi[ok] - med[ok]])
+            ax.errorbar(x[ok], med[ok], yerr=yerr, fmt="o", ms=2.5, color=colour,
+                        elinewidth=1.0, capsize=1.5, lw=0)
+
+        ax.set_title(f"{sel_name}  (N = {int(n_in_range.get(sel_name, 0))} in range)",
+                     fontsize="medium")
         ax.set_xlabel(f"true {target} [GeV]")
         ax.set_xlim(edges[0], edges[-1])
         ax.grid(True, ls=":", lw=0.5, alpha=0.6)
@@ -160,7 +205,7 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
 
     width = edges[1] - edges[0]
     fig.suptitle(
-        f"Validation set, {target}: {edges[0]:g}-{edges[-1]:g} GeV, {width:g} GeV bins - "
+        f"{sample_label}, {target}: {edges[0]:g}-{edges[-1]:g} GeV, {width:g} GeV bins - "
         f"after epoch {epoch:.0f}\n(bars: interquartile range, 25th-75th percentile; bins with fewer than {min_count} events are not drawn)",
         fontsize="medium",
     )
@@ -168,7 +213,6 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
     os.makedirs(os.path.dirname(out_file) or ".", exist_ok=True)
     fig.savefig(out_file, dpi=150)
     plt.close(fig)
-    return rows
 
 
 # ------------------------------------------------------------------------------------------

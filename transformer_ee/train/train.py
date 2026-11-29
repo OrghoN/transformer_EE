@@ -32,6 +32,7 @@ from .energy_plots import (
     DEFAULT_RECO_ESTIMATORS,
     LOW_E_SCORE_BIN_GEV,
     LOW_E_SCORE_RANGE,
+    focus_bin_edges,
     full_range_bin_edges,
     low_energy_bin_edges,
     low_energy_score,
@@ -616,19 +617,23 @@ class MVtrainer:
         standard reco estimators on the validation set, as 1D histograms with asymmetric
         interquartile-range (25th-75th percentile) error bars.
 
-        Two figures per target, overwritten every epoch (like loss.png):
-            save_path/energy_dependence_<target>.png       full range, 0 to max true energy
-            save_path/energy_dependence_<target>_lowE.png  0-1.5 GeV, finer bins
-        The binned numbers of all epochs so far are written to energy_dependence.csv.
+        Three figures per target, overwritten every epoch (like loss.png):
+            save_path/energy_dependence_<target>.png        full range, 0 to max true energy
+            save_path/energy_dependence_<target>_lowE.png   0-1.5 GeV, finer bins
+            save_path/energy_dependence_<target>_focus.png  0.2-1.5 GeV, same fine bins
+        The binned numbers of all epochs so far are written to energy_dependence.csv (column
+        "range" = full / lowE / focus).
         Config (optional): "reco_comparison" {target: [eval column, ...]},
-        "energy_bins" {target: [full-range bin edges in GeV]} and
-        "energy_bins_lowE" {target: [low-energy bin edges in GeV]}.
+        "energy_bins" {target: [full-range bin edges in GeV]},
+        "energy_bins_lowE" {target: [low-energy bin edges in GeV]} and
+        "energy_bins_focus" {target: [focus bin edges in GeV]}.
         """
         extra = self._valid_eval_columns()
         reco_cfg = self.input_d.get("reco_comparison", DEFAULT_RECO_ESTIMATORS)
         bins_cfg = {
             "full": self.input_d.get("energy_bins", {}),
             "lowE": self.input_d.get("energy_bins_lowE", {}),
+            "focus": self.input_d.get("energy_bins_focus", {}),
         }
         if not hasattr(self, "_energy_bin_edges"):
             self._energy_bin_edges: Dict[tuple, np.ndarray] = {}
@@ -651,6 +656,7 @@ class MVtrainer:
             for range_label, suffix, auto_edges in (
                 ("full", "", lambda: full_range_bin_edges(true)),
                 ("lowE", "_lowE", low_energy_bin_edges),
+                ("focus", "_focus", focus_bin_edges),
             ):
                 # bins are fixed at the first call so that the epochs in the CSV are comparable
                 key = (name, range_label)

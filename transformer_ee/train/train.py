@@ -30,6 +30,7 @@ from .loss import (
 from .loss_track import plot_loss
 from .energy_plots import (
     DEFAULT_RECO_ESTIMATORS,
+    FOCUS_Y_CLIP_PCT,
     LOW_E_SCORE_BIN_GEV,
     LOW_E_SCORE_RANGE,
     focus_bin_edges,
@@ -653,10 +654,10 @@ class MVtrainer:
                 elif not getattr(self, "_warned_missing_reco", False):
                     print(f"[WARN] reco estimator '{col}' for {name} is not in eval_columns; skipped")
             safe = name.replace("/", "_").replace(" ", "_")
-            for range_label, suffix, auto_edges in (
-                ("full", "", lambda: full_range_bin_edges(true)),
-                ("lowE", "_lowE", low_energy_bin_edges),
-                ("focus", "_focus", focus_bin_edges),
+            for range_label, suffix, auto_edges, y_clip in (
+                ("full", "", lambda: full_range_bin_edges(true), None),
+                ("lowE", "_lowE", low_energy_bin_edges, None),
+                ("focus", "_focus", focus_bin_edges, FOCUS_Y_CLIP_PCT),
             ):
                 # bins are fixed at the first call so that the epochs in the CSV are comparable
                 key = (name, range_label)
@@ -668,7 +669,7 @@ class MVtrainer:
                 rows += plot_energy_dependence(
                     true, estimators, selections, self._energy_bin_edges[key],
                     os.path.join(self.save_path, f"energy_dependence_{safe}{suffix}.png"),
-                    target=name, epoch=epoch_pos, range_label=range_label,
+                    target=name, epoch=epoch_pos, range_label=range_label, y_clip=y_clip,
                 )
         self._warned_missing_reco = True
 

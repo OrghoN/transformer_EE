@@ -13,11 +13,13 @@ so the figure is the same as the one training now writes as energy_dependence_<t
 
     python plotting/energy_dependence_from_csv.py MODEL_DIR [MODEL_DIR ...]
         [--epoch last|best|N] [--lo 0.2] [--hi 1.5] [--source lowE] [--suffix _focus]
-        [--targets trueLepE trueE] [--out-dir DIR]
+        [--targets trueLepE trueE] [--out-dir DIR] [--y-clip 40]
 
 --epoch  last (default): the last epoch in the CSV, like the figures training leaves behind;
          best: the epoch of best_model.zip (checkpoint_metadata.json); N: 1-based epoch number,
          as in the figure titles ("after epoch N") and the CSV "epoch" column.
+--y-clip y-axis at most +-40 % by default, as training draws the focus figure; bars that are
+         cut end in a triangle. 0 = fit every bar (as the full and lowE figures).
 --source which binning of the CSV to take the bins from (lowE, full, focus).
 Output: <out-dir or MODEL_DIR>/energy_dependence_<target><suffix>.png, plus "_epochNN" in the
 name when --epoch is not "last". Existing files of the same name are overwritten.
@@ -66,7 +68,7 @@ def pick_epoch(df: pd.DataFrame, model_dir: str, which: str) -> float:
 
 
 def redraw(model_dir: str, *, epoch: str, lo: float, hi: float, source: str, suffix: str,
-           targets, out_dir: str) -> list:
+           targets, out_dir: str, y_clip=None) -> list:
     df = pd.read_csv(os.path.join(model_dir, "energy_dependence.csv"))
     e = pick_epoch(df, model_dir, epoch)
     tol = 1e-6
@@ -100,7 +102,7 @@ def redraw(model_dir: str, *, epoch: str, lo: float, hi: float, source: str, suf
         tag = "" if epoch == "last" else f"_epoch{int(e):02d}"
         out = os.path.join(out_dir or model_dir, f"energy_dependence_{safe}{suffix}{tag}.png")
         ep.draw_energy_dependence(binned, edges, out, target=target, epoch=e,
-                                  n_in_range=n_in_range)
+                                  n_in_range=n_in_range, y_clip=y_clip)
         written.append(out)
         print(f"wrote {out}  (epoch {e:g}, {len(edges) - 1} bins)")
     return written
@@ -116,10 +118,12 @@ def main(argv=None):
     p.add_argument("--suffix", default="_focus")
     p.add_argument("--targets", nargs="*", default=None)
     p.add_argument("--out-dir", default=None)
+    p.add_argument("--y-clip", type=float, default=ep.FOCUS_Y_CLIP_PCT,
+                   help="y-axis limit in %% (bars beyond end in a triangle); 0 = fit every bar")
     a = p.parse_args(argv)
     for m in a.model_dirs:
         redraw(m, epoch=a.epoch, lo=a.lo, hi=a.hi, source=a.source, suffix=a.suffix,
-               targets=a.targets, out_dir=a.out_dir)
+               targets=a.targets, out_dir=a.out_dir, y_clip=a.y_clip or None)
 
 
 if __name__ == "__main__":

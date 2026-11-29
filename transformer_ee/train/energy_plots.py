@@ -35,7 +35,7 @@ are compared on exactly the same events. The statistics are unweighted (natural 
 """
 
 import os
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -63,6 +63,7 @@ LOW_E_MAX_GEV = 1.5     # upper edge of the low-energy plot
 LOW_E_BIN_GEV = 0.05    # bin width of the low-energy plot (30 bins)
 FOCUS_E_MIN_GEV = 0.2   # lower edge of the focus plot
 FOCUS_E_MAX_GEV = 1.5   # upper edge of the focus plot (26 bins of LOW_E_BIN_GEV)
+FOCUS_Y_CLIP_PCT = 40.0  # focus plot: IQR bars followed to +-40 % (medians always shown); cut bars end in a triangle
 
 
 def full_range_bin_edges(true: np.ndarray, n_bins: int = N_BINS_FULL) -> np.ndarray:
@@ -113,7 +114,8 @@ def binned_median_pct_error(true: np.ndarray, est: np.ndarray, edges: Sequence[f
 def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
                            selections: Dict[str, np.ndarray], edges: Sequence[float],
                            out_file: str, *, target: str, epoch: float, range_label: str,
-                           min_count: int = MIN_EVENTS_PER_BIN) -> List[Dict]:
+                           min_count: int = MIN_EVENTS_PER_BIN,
+                           y_clip: Optional[float] = None) -> List[Dict]:
     """
     Draw one figure for one target and one binning: a panel per event selection, each a 1D
     histogram of the median percent error vs true energy, one step line per estimator, with
@@ -124,6 +126,7 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
     selections  : label -> boolean mask, shape (n,), e.g. {"all validation": ..., "passAnaFull": ...}
     out_file    : path the figure is written to (overwritten every epoch)
     range_label : name of the binning, e.g. "full", "lowE" or "focus" (goes into the CSV rows)
+    y_clip      : see draw_energy_dependence (None = axis fits every bar)
 
     Returns the binned numbers as a list of rows (for a CSV).
     """
@@ -152,14 +155,15 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
                 })
 
     draw_energy_dependence(binned, edges, out_file, target=target, epoch=epoch,
-                           n_in_range=n_in_range, min_count=min_count)
+                           n_in_range=n_in_range, min_count=min_count, y_clip=y_clip)
     return rows
 
 
 def draw_energy_dependence(binned: Dict[str, Dict[str, Dict[str, np.ndarray]]],
                            edges: Sequence[float], out_file: str, *, target: str, epoch: float,
                            n_in_range: Dict[str, int], min_count: int = MIN_EVENTS_PER_BIN,
-                           sample_label: str = "Validation set") -> None:
+                           sample_label: str = "Validation set",
+                           y_clip: Optional[float] = None) -> None:
     """
     Draw the figure from already-binned numbers (the plotting half of plot_energy_dependence).
 
@@ -167,10 +171,30 @@ def draw_energy_dependence(binned: Dict[str, Dict[str, Dict[str, np.ndarray]]],
                   arrays of len(edges) - 1 (NaN = bin not drawn); one panel per selection, the
                   estimators in the given order (the model first)
     n_in_range  : selection -> number of events inside [edges[0], edges[-1]] (panel title)
+    y_clip      : None (default): the y-axis fits every bar. A number (percent): the IQR bars
+                  are only followed out to +-y_clip, the medians always (so the axis goes beyond
+                  +-y_clip only to show a median); a bar that is cut ends in a triangle at the
+                  axis edge. Without this, one bin with a -100 % tail (estimator = 0 for a
+                  quarter of its events) squashes everything else.
     """
     edges = np.asarray(edges, dtype=float)
     n_cols = len(binned)
     fig, axes = plt.subplots(1, n_cols, figsize=(6.5 * n_cols, 4.8), sharey=True, squeeze=False)
+
+    y_lim = None
+    if y_clip is not None:
+        def _finite(key):
+            v = [np.asarray(r[key], dtype=float) for per_est in binned.values() for r in per_est.values()]
+            v = np.concatenate(v) if v else np.array([])
+            return v[np.isfinite(v)]
+        med, bar_lo, bar_hi = _finite("median_pct_err"), _finite("q25_pct_err"), _finite("q75_pct_err")
+        # bars are clipped at +-y_clip, the medians never: the axis always shows every median
+        lo = min([0.0] + ([max(float(bar_lo.min()), -y_clip)] if bar_lo.size else [])
+                 + ([float(med.min())] if med.size else []))
+        hi = max([0.0] + ([min(float(bar_hi.max()), y_clip)] if bar_hi.size else [])
+                 + ([float(med.max())] if med.size else []))
+        pad = 0.05 * (hi - lo) if hi > lo else 1.0
+        y_lim = (lo - pad, hi + pad)
 
     for c, (sel_name, per_est) in enumerate(binned.items()):
         ax = axes[0, c]
@@ -193,7 +217,15 @@ def draw_energy_dependence(binned: Dict[str, Dict[str, Dict[str, np.ndarray]]],
             yerr = np.vstack([med[ok] - q_lo[ok], q_hi[ok] - med[ok]])
             ax.errorbar(x[ok], med[ok], yerr=yerr, fmt="o", ms=2.5, color=colour,
                         elinewidth=1.0, capsize=1.5, lw=0)
+            if y_lim is not None:
+                for ends, edge, marker in ((q_lo, y_lim[0], "v"), (q_hi, y_lim[1], "^")):
+                    cut = ok & np.isfinite(ends) & ((ends < y_lim[0]) if marker == "v" else (ends > y_lim[1]))
+                    if np.any(cut):
+                        ax.plot(x[cut], np.full(int(cut.sum()), edge), ls="none", marker=marker,
+                                ms=5, color=colour, clip_on=False)
 
+        if y_lim is not None:
+            ax.set_ylim(*y_lim)
         ax.set_title(f"{sel_name}  (N = {int(n_in_range.get(sel_name, 0))} in range)",
                      fontsize="medium")
         ax.set_xlabel(f"true {target} [GeV]")
@@ -204,9 +236,10 @@ def draw_energy_dependence(binned: Dict[str, Dict[str, Dict[str, np.ndarray]]],
             ax.legend(fontsize="small")
 
     width = edges[1] - edges[0]
+    clip_note = "" if y_lim is None else "; bars ending in a triangle leave the axis"
     fig.suptitle(
         f"{sample_label}, {target}: {edges[0]:g}-{edges[-1]:g} GeV, {width:g} GeV bins - "
-        f"after epoch {epoch:.0f}\n(bars: interquartile range, 25th-75th percentile; bins with fewer than {min_count} events are not drawn)",
+        f"after epoch {epoch:.0f}\n(bars: interquartile range, 25th-75th percentile; bins with fewer than {min_count} events are not drawn{clip_note})",
         fontsize="medium",
     )
     fig.tight_layout()

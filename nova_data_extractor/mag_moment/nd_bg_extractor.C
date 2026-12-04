@@ -47,7 +47,7 @@
 #include "CAFAna/Vars/NuoneVars.h"
 #include "CAFAna/Vars/Vars.h"
 #include "CAFAna/Weights/PPFXWeights.h"   // kPPFXFluxCVWgt  (analysis flux CV weight)
-#include "CAFAna/Weights/XsecTunes.h"     // kXSecCVWgt2024  (analysis cross-section CV weight)
+#include "CAFAna/Weights/XsecTunes.h"     // kXSecCVWgt2024_NT (analysis cross-section CV weight, GENIE only)
 #include "StandardRecord/Proxy/SRProxy.h"
 
 using namespace ana;
@@ -171,6 +171,24 @@ const std::vector<std::pair<std::string, Var>> CATEGORY_VAR_DEFS({
     {"isNC",       VarFromCut(nuone::kNC)},
 });
 
+// Cross-section CV weight, GENIE neutrinos only (fix 2026-12-04).
+// kXSecCVWgt2024 calls novarwgt::ConvertSRTruth, which looks the generator up with
+// GENERATOR_ID_MAP.at() and throws std::out_of_range ("unordered_map::at") for any neutrino
+// whose generator is not GENIE. The overlaid nu-on-e signal (mode 10005) has
+// generator == caf::kUnknownGenerator, so every signal row aborted cafe after the CSV header
+// was written (header-only CSV). The GENIE tune does not apply to nu-e elastic scattering
+// anyway: the analysis weights signal with kPPFXFluxCVWgt * nuone::kNuMM only
+// (NuMagMomentAna/Analysis/FullSelection.cxx). Non-GENIE neutrinos therefore get 1. GENIE
+// events get exactly kXSecCVWgt2024 as before. No true neutrino: 1, as in kXSecCVWgt2024.
+// KEEP IDENTICAL in enhanced_nu_on_e_extractor.C, nd_bg_extractor.C and mec_extractor.C.
+const NuTruthWeight kXSecCVWgt2024GenieOnly_NT(
+    [](const caf::SRNeutrinoProxy *nu) -> double
+    {
+      if (nu->generator != caf::kGENIE) return 1.;
+      return kXSecCVWgt2024_NT(nu);
+    });
+const Weight kXSecCVWgt2024GenieOnly = WeightFromNuTruthWeight(kXSecCVWgt2024GenieOnly_NT, 1);
+
 // Event identifiers (eval columns), to match predictions back to events.
 const std::vector<std::pair<std::string, Var>> EXTRA_VAR_DEFS({
     {"run",         SIMPLEVAR(hdr.run)},
@@ -183,7 +201,7 @@ const std::vector<std::pair<std::string, Var>> EXTRA_VAR_DEFS({
     // weights (tech note §2.3), so evaluation can use the analysis weighting. Eval columns only.
     {"sampleID",    Var([](const caf::SRProxy*) -> double { return 1; })},
     {"fluxWgt",     VarFromWeight(kPPFXFluxCVWgt)},
-    {"xsecWgt",     VarFromWeight(kXSecCVWgt2024)},
+    {"xsecWgt",     VarFromWeight(kXSecCVWgt2024GenieOnly)},  // see kXSecCVWgt2024GenieOnly
 });
 
 // ---------------------------------------------------------------------------

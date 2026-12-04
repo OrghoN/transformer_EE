@@ -30,11 +30,12 @@
 // Columns: enhanced_nu_on_e_extractor.C, nd_bg_extractor.C and mec_extractor.C write ONE
 // shared schema (same names, same order), so their CSVs can be merged with merge_csv.sh
 // (which concatenates by position and keeps the first file's header). Any column change
-// must be made in all three macros at once (docs/CSV_SCHEMA_ALIGNMENT_LOG.md). For this
-// reason no xsecWgt or sampleId column is added; MEC rows are mode == 10 && isNueCC == 1.
+// must be made in all three macros at once (docs/CSV_SCHEMA_ALIGNMENT_LOG.md). The rows of
+// this sample have sampleID == 2 (also mode == 10 && isNueCC == 1). xsecWgt is the GENIE-only
+// cross-section CV weight kXSecCVWgt2024GenieOnly (see its definition).
 //
 // Normalisation: a singles sample has an arbitrary rate relative to the nominal MC, and
-// "weight" (PPFX flux) does not correct for it. Mixed naively with nd_bg, nu_e CC MEC is
+// fluxWgt (PPFX flux) does not correct for it. Mixed naively with nd_bg, nu_e CC MEC is
 // over-represented and double-counted (nd_bg contains natural nu_e CC MEC rows). See
 // docs/MEC_FIX_LOG.md before mixing.
 //

@@ -30,6 +30,11 @@ The drawing is separate from the binning (draw_energy_dependence), so a figure c
 from the binned numbers in energy_dependence.csv without the model or the data, in exactly the
 same style: see plotting/energy_dependence_from_csv.py.
 
+Standard estimators listed in the config "reco_calibration" (default: shwCalE) are drawn
+calibrated, as est / k with one constant k (see DEFAULT_RECO_CALIBRATION), because the analysis
+calibrates their ~+10 % offset away; the raw shwCalE would make the model look better than it
+is. Their CSV estimator name is <column>_calib.
+
 Only events with E_true > 0 and a finite value for every estimator are used, so all estimators
 are compared on exactly the same events. The statistics are unweighted (natural spectrum).
 """
@@ -64,6 +69,19 @@ LOW_E_BIN_GEV = 0.05    # bin width of the low-energy plot (30 bins)
 FOCUS_E_MIN_GEV = 0.2   # lower edge of the focus plot
 FOCUS_E_MAX_GEV = 1.5   # upper edge of the focus plot (26 bins of LOW_E_BIN_GEV)
 FOCUS_Y_CLIP_PCT = 40.0  # focus plot: IQR bars followed to +-40 % (medians always shown); cut bars end in a triangle
+
+# Calibrated standard estimators. shwCalE reads a nearly constant ~+10 % high on the analysis
+# selection; the analysis calibrates that away, so comparing the model with the raw shwCalE
+# overstates the model's gain. The figures therefore show shwCalE / k instead of shwCalE, with
+# one constant k per (target, estimator):
+#     k = median over the 0.05 GeV bins in true 0.3-1.5 GeV of the per-bin median of est / true,
+# on passAnaFull (all events if passAnaFull is not available). Dividing by a constant moves
+# every percentile exactly, so the shape and the spread of the estimator are unchanged; only
+# its offset is removed. Override with the config key "reco_calibration".
+DEFAULT_RECO_CALIBRATION: Dict[str, object] = {"shwCalE": "auto"}
+CALIB_RANGE_GEV = (0.3, 1.5)
+CALIB_BIN_GEV = 0.05
+CALIB_SUFFIX = "_calib"   # estimator name of the calibrated column in the CSV, e.g. shwCalE_calib
 
 
 def full_range_bin_edges(true: np.ndarray, n_bins: int = N_BINS_FULL) -> np.ndarray:
@@ -111,11 +129,48 @@ def binned_median_pct_error(true: np.ndarray, est: np.ndarray, edges: Sequence[f
     return {"n": counts, "median_pct_err": med, "q25_pct_err": q_lo, "q75_pct_err": q_hi}
 
 
+def calibration_factor_from_medians(median_pct_err: Sequence[float]) -> float:
+    """k = median over bins of (1 + median percent error / 100), i.e. of the per-bin median
+    response est / true. NaN bins are ignored; NaN if no bin is populated."""
+    m = np.asarray(median_pct_err, dtype=float)
+    m = m[np.isfinite(m)]
+    return float(np.median(1.0 + m / 100.0)) if m.size else float("nan")
+
+
+def calibration_factor(true: np.ndarray, est: np.ndarray, mask: Optional[np.ndarray] = None,
+                       lo: float = CALIB_RANGE_GEV[0], hi: float = CALIB_RANGE_GEV[1],
+                       width: float = CALIB_BIN_GEV, min_count: int = MIN_EVENTS_PER_BIN) -> float:
+    """Calibration constant k of an estimator (see DEFAULT_RECO_CALIBRATION): the median over
+    true-energy bins of width `width` in [lo, hi) of the per-bin median of est / true, using the
+    events with mask & true > 0 & finite est. est / k is then calibrated."""
+    true = np.asarray(true, dtype=float)
+    est = np.asarray(est, dtype=float)
+    sel = np.isfinite(true) & np.isfinite(est) & (true > 0)
+    if mask is not None:
+        sel &= np.asarray(mask, dtype=bool)
+    n_bins = int(round((hi - lo) / width))
+    edges = np.linspace(lo, lo + n_bins * width, n_bins + 1)
+    res = binned_median_pct_error(true[sel], est[sel], edges, min_count)
+    return calibration_factor_from_medians(res["median_pct_err"])
+
+
+def calibrate_pct_err(pct_err, k: float):
+    """Percent error of est / k from the percent error of est: (100 + q) / k - 100. Exact for
+    medians and any other percentile, since dividing by k > 0 preserves the event order."""
+    return (100.0 + np.asarray(pct_err, dtype=float)) / k - 100.0
+
+
+def calibrated_label(column: str, k: float) -> str:
+    """Legend text of a calibrated estimator."""
+    return f"{column} / {k:.3f} (calibrated)"
+
+
 def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
                            selections: Dict[str, np.ndarray], edges: Sequence[float],
                            out_file: str, *, target: str, epoch: float, range_label: str,
                            min_count: int = MIN_EVENTS_PER_BIN,
-                           y_clip: Optional[float] = None) -> List[Dict]:
+                           y_clip: Optional[float] = None,
+                           labels: Optional[Dict[str, str]] = None) -> List[Dict]:
     """
     Draw one figure for one target and one binning: a panel per event selection, each a 1D
     histogram of the median percent error vs true energy, one step line per estimator, with
@@ -127,6 +182,7 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
     out_file    : path the figure is written to (overwritten every epoch)
     range_label : name of the binning, e.g. "full", "lowE" or "focus" (goes into the CSV rows)
     y_clip      : see draw_energy_dependence (None = axis fits every bar)
+    labels      : estimator key -> legend text (default: the key)
 
     Returns the binned numbers as a list of rows (for a CSV).
     """
@@ -155,7 +211,8 @@ def plot_energy_dependence(true: np.ndarray, estimators: Dict[str, np.ndarray],
                 })
 
     draw_energy_dependence(binned, edges, out_file, target=target, epoch=epoch,
-                           n_in_range=n_in_range, min_count=min_count, y_clip=y_clip)
+                           n_in_range=n_in_range, min_count=min_count, y_clip=y_clip,
+                           labels=labels)
     return rows
 
 
@@ -163,7 +220,8 @@ def draw_energy_dependence(binned: Dict[str, Dict[str, Dict[str, np.ndarray]]],
                            edges: Sequence[float], out_file: str, *, target: str, epoch: float,
                            n_in_range: Dict[str, int], min_count: int = MIN_EVENTS_PER_BIN,
                            sample_label: str = "Validation set",
-                           y_clip: Optional[float] = None) -> None:
+                           y_clip: Optional[float] = None,
+                           labels: Optional[Dict[str, str]] = None) -> None:
     """
     Draw the figure from already-binned numbers (the plotting half of plot_energy_dependence).
 
@@ -176,6 +234,8 @@ def draw_energy_dependence(binned: Dict[str, Dict[str, Dict[str, np.ndarray]]],
                   +-y_clip only to show a median); a bar that is cut ends in a triangle at the
                   axis edge. Without this, one bin with a -100 % tail (estimator = 0 for a
                   quarter of its events) squashes everything else.
+    labels      : estimator key -> legend text (default: the key), e.g. for a calibrated
+                  estimator "shwCalE / 1.095 (calibrated)"
     """
     edges = np.asarray(edges, dtype=float)
     n_cols = len(binned)
@@ -209,7 +269,7 @@ def draw_energy_dependence(binned: Dict[str, Dict[str, Dict[str, np.ndarray]]],
             q_lo = np.asarray(res["q25_pct_err"], dtype=float)
             q_hi = np.asarray(res["q75_pct_err"], dtype=float)
             ax.stairs(med, edges, color=colour, ls=_LINESTYLES[k % len(_LINESTYLES)], lw=2.0,
-                      label=f"{label} (median, bars: IQR)", baseline=None)
+                      label=f"{(labels or {}).get(label, label)} (median, bars: IQR)", baseline=None)
             # IQR bars, asymmetric about the median; spread the estimators across the middle
             # half of each bin so their bars do not sit on top of each other
             x = centres + widths * 0.5 * ((k + 0.5) / n_est - 0.5)

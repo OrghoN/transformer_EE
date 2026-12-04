@@ -13,7 +13,7 @@ so the figure is the same as the one training now writes as energy_dependence_<t
 
     python plotting/energy_dependence_from_csv.py MODEL_DIR [MODEL_DIR ...]
         [--epoch last|best|N] [--lo 0.2] [--hi 1.5] [--source lowE] [--suffix _focus]
-        [--targets trueLepE trueE] [--out-dir DIR] [--y-clip 40]
+        [--targets trueLepE trueE] [--out-dir DIR] [--y-clip 40] [--calibrate shwCalE]
 
 --epoch  last (default): the last epoch in the CSV, like the figures training leaves behind;
          best: the epoch of best_model.zip (checkpoint_metadata.json); N: 1-based epoch number,
@@ -21,6 +21,13 @@ so the figure is the same as the one training now writes as energy_dependence_<t
 --y-clip y-axis at most +-40 % by default, as training draws the focus figure; bars that are
          cut end in a triangle. 0 = fit every bar (as the full and lowE figures).
 --source which binning of the CSV to take the bins from (lowE, full, focus).
+--calibrate  standard estimators to draw calibrated, as est / k (default: shwCalE; give no
+         name to switch off). Models trained since 2026-12-03 already store <col>_calib rows
+         (k in reco_reference.json) and these are used as they are. For older CSVs that hold
+         the raw column, k is computed from the CSV the same way training computes it: median
+         over the 0.05 GeV "lowE" bins in true 0.3-1.5 GeV of (1 + median/100), passAnaFull
+         panel (all events if absent), same epoch; every percentile is then transformed exactly,
+         q' = (100 + q) / k - 100.
 Output: <out-dir or MODEL_DIR>/energy_dependence_<target><suffix>.png, plus "_epochNN" in the
 name when --epoch is not "last". Existing files of the same name are overwritten.
 """
@@ -67,13 +74,50 @@ def pick_epoch(df: pd.DataFrame, model_dir: str, which: str) -> float:
     return e
 
 
+def csv_calibration_factor(df: pd.DataFrame, epoch: float, target: str, column: str) -> float:
+    """k of a raw estimator column from the CSV lowE rows (see --calibrate)."""
+    tol = 1e-6
+    lo, hi = ep.CALIB_RANGE_GEV
+    d = df[(df["epoch"] == epoch) & (df["target"] == target) & (df["range"] == "lowE")
+           & (df["estimator"] == column) & (df["bin_lo"] >= lo - tol) & (df["bin_hi"] <= hi + tol)]
+    sels = list(dict.fromkeys(d["selection"]))
+    pick = next((x for x in sels if x.startswith("passAnaFull")), sels[0] if sels else None)
+    if pick is None:
+        return float("nan")
+    return ep.calibration_factor_from_medians(d[d["selection"] == pick]["median_pct_err"])
+
+
+def stored_calibration(model_dir: str) -> dict:
+    """column -> k from reco_reference.json (written by training since 2026-12-03)."""
+    path = os.path.join(model_dir, "reco_reference.json")
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return json.load(f).get("calibration", {}) or {}
+
+
 def redraw(model_dir: str, *, epoch: str, lo: float, hi: float, source: str, suffix: str,
-           targets, out_dir: str, y_clip=None) -> list:
+           targets, out_dir: str, y_clip=None, calibrate=("shwCalE",)) -> list:
     df = pd.read_csv(os.path.join(model_dir, "energy_dependence.csv"))
     e = pick_epoch(df, model_dir, epoch)
     tol = 1e-6
     written = []
+    stored = stored_calibration(model_dir)
     for target in (targets or list(dict.fromkeys(df["target"]))):
+        # calibration constants: stored <col>_calib rows win; raw columns are calibrated here
+        cal_k, labels = {}, {}
+        present = set(df.loc[df["target"] == target, "estimator"])
+        for col in (calibrate or ()):
+            if col + ep.CALIB_SUFFIX in present:
+                k = stored.get(col)
+                if k is not None:
+                    labels[col + ep.CALIB_SUFFIX] = ep.calibrated_label(col, float(k))
+            elif col in present:
+                k = csv_calibration_factor(df, e, target, col)
+                if np.isfinite(k) and k > 0:
+                    cal_k[col] = k
+                    labels[col + ep.CALIB_SUFFIX] = ep.calibrated_label(col, k)
+                    print(f"[calib] {model_dir}: {col} vs {target}: k = {k:.4f} (from the CSV)")
         d = df[(df["epoch"] == e) & (df["target"] == target) & (df["range"] == source)
                & (df["bin_lo"] >= lo - tol) & (df["bin_hi"] <= hi + tol)]
         if d.empty:
@@ -91,8 +135,12 @@ def redraw(model_dir: str, *, epoch: str, lo: float, hi: float, source: str, suf
                     edges = ed
                 elif len(ed) != len(edges) or not np.allclose(ed, edges):
                     sys.exit(f"{model_dir}: inconsistent bins for {target}/{sel}/{est}")
-                binned[sel][est] = {k: de[k].to_numpy(dtype=float)
-                                    for k in ("median_pct_err", "q25_pct_err", "q75_pct_err")}
+                q = {c: de[c].to_numpy(dtype=float)
+                     for c in ("median_pct_err", "q25_pct_err", "q75_pct_err")}
+                if est in cal_k:   # raw column of an old CSV: draw est / k instead
+                    q = {c: ep.calibrate_pct_err(v, cal_k[est]) for c, v in q.items()}
+                    est = est + ep.CALIB_SUFFIX
+                binned[sel][est] = q
                 # every estimator is evaluated on the same events, so any one gives the count
                 n_in_range[sel] = int(de["n"].sum())
         if abs(edges[0] - lo) > tol or abs(edges[-1] - hi) > tol:
@@ -102,7 +150,7 @@ def redraw(model_dir: str, *, epoch: str, lo: float, hi: float, source: str, suf
         tag = "" if epoch == "last" else f"_epoch{int(e):02d}"
         out = os.path.join(out_dir or model_dir, f"energy_dependence_{safe}{suffix}{tag}.png")
         ep.draw_energy_dependence(binned, edges, out, target=target, epoch=e,
-                                  n_in_range=n_in_range, y_clip=y_clip)
+                                  n_in_range=n_in_range, y_clip=y_clip, labels=labels)
         written.append(out)
         print(f"wrote {out}  (epoch {e:g}, {len(edges) - 1} bins)")
     return written
@@ -120,10 +168,13 @@ def main(argv=None):
     p.add_argument("--out-dir", default=None)
     p.add_argument("--y-clip", type=float, default=ep.FOCUS_Y_CLIP_PCT,
                    help="y-axis limit in %% (bars beyond end in a triangle); 0 = fit every bar")
+    p.add_argument("--calibrate", nargs="*", default=["shwCalE"],
+                   help="estimators drawn calibrated (est / k); no names = raw")
     a = p.parse_args(argv)
     for m in a.model_dirs:
         redraw(m, epoch=a.epoch, lo=a.lo, hi=a.hi, source=a.source, suffix=a.suffix,
-               targets=a.targets, out_dir=a.out_dir, y_clip=a.y_clip or None)
+               targets=a.targets, out_dir=a.out_dir, y_clip=a.y_clip or None,
+               calibrate=a.calibrate)
 
 
 if __name__ == "__main__":

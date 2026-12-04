@@ -36,6 +36,12 @@ import numpy as np
 
 TARGET = "trueLepE"
 RECO = ["shwCalE", "nueRecoLepE"]
+# Drawn calibrated, as est / k (see calibration_factor): the analysis calibrates shwCalE's ~+10 %
+# offset away. Tables and the scoreboard have both <col> and <col>_calib; the figure only the
+# calibrated one.
+CALIBRATE = ["shwCalE"]
+CALIB_RANGE = (0.3, 1.5)
+CALIB_WIDTH = 0.05
 FINE_EDGES = np.round(np.arange(0.0, 1.5001, 0.05), 4)
 SCORE_RANGE = (0.3, 1.5)
 SCORE_WIDTH = 0.1
@@ -91,6 +97,17 @@ def score(true, est, lo, hi, width, w=None):
     res = float(np.mean([r["res_iqr"] for r in rows]))
     bias = float(np.mean([abs(r["median"]) for r in rows]))
     return {"res_iqr": res, "abs_bias": bias, "score": res + bias, "n_bins": len(rows)}
+
+
+def calibration_factor(true, est, mask):
+    """k = median over 0.05 GeV bins in true 0.3-1.5 GeV of the per-bin median of est / true
+    (unweighted), on the events in mask. Same definition as the training figures
+    (transformer_ee/train/energy_plots.calibration_factor)."""
+    n_bins = int(round((CALIB_RANGE[1] - CALIB_RANGE[0]) / CALIB_WIDTH))
+    edges = np.linspace(CALIB_RANGE[0], CALIB_RANGE[0] + n_bins * CALIB_WIDTH, n_bins + 1)
+    med = np.array([r["median"] for r in binned_stats(true[mask], est[mask], edges)])
+    med = med[np.isfinite(med)]
+    return float(np.median(1.0 + med / 100.0)) if med.size else float("nan")
 
 
 # ------------------------------------------------------------------------------------------
@@ -156,6 +173,14 @@ def summarize(model_dir):
             estimators[c] = cols[c]
             good &= np.isfinite(cols[c])
     sels = selections(cols, len(true))
+    calib = {}
+    for c in CALIBRATE:
+        if c in estimators:
+            k = calibration_factor(true, cols[c], good & sels.get("passAnaFull", sels["all"]))
+            if np.isfinite(k) and k > 0:
+                calib[c] = k
+                estimators[c + "_calib"] = cols[c] / k
+                print(f"{model_dir}: {c} calibration k = {k:.4f} (test set)")
     cvw = cv_weight(cols)
     weightings = {"": None} if cvw is None else {"": None, "_cvw": cvw}
 
@@ -174,11 +199,13 @@ def summarize(model_dir):
     fig, axes = plt.subplots(1, 2, figsize=(13, 4.8))
     colours = ["#2a78d6", "#eb6834", "#1baf7a"]
     centres = 0.5 * (FINE_EDGES[:-1] + FINE_EDGES[1:])
-    for k, ename in enumerate(estimators):
+    drawn = [e for e in estimators if e not in calib]    # calibrated instead of raw
+    for k, ename in enumerate(drawn):
         sub = [r for r in rows if r["weighting"] == "none" and r["selection"] == sname and r["estimator"] == ename]
         med = np.array([r["median"] for r in sub])
         res = np.array([r["res_iqr"] for r in sub])
-        axes[0].plot(centres, med, "o-", ms=3, color=colours[k % 3], label=ename)
+        label = f"{ename[:-6]} / {calib[ename[:-6]]:.3f} (calibrated)" if ename.endswith("_calib") else ename
+        axes[0].plot(centres, med, "o-", ms=3, color=colours[k % 3], label=label)
         axes[0].fill_between(centres, [r["q25"] for r in sub], [r["q75"] for r in sub],
                              color=colours[k % 3], alpha=0.15, lw=0)
         axes[1].plot(centres, res, "o-", ms=3, color=colours[k % 3], label=ename)
@@ -235,6 +262,8 @@ def summarize(model_dir):
 
     # scoreboard row
     sb = {"variant": cfg.get("variant", ""), "model_dir": os.path.basename(os.path.normpath(model_dir))}
+    for c, k in calib.items():
+        sb[f"{c}_calib_k"] = k
     hist_path = os.path.join(model_dir, "training_history.csv")
     if os.path.exists(hist_path):
         sb["epochs"] = pl.read_csv(hist_path).height
@@ -274,7 +303,7 @@ def write_scoreboard(rows, out):
     df.write_csv(os.path.join(out, "scoreboard.csv"))
     sel = "passAnaFull" if any("passAnaFull_score" in k for k in df.columns) else "all"
     show = ["variant", "best_epoch", "selected_on"]
-    for e in ["transformer"] + RECO:
+    for e in ["transformer"] + RECO + [c + "_calib" for c in CALIBRATE]:
         for s in (f"{sel}_res", f"{sel}_bias", f"{sel}_nuoneSig_res" if sel != "all" else None,
                   f"{sel}_res_1p5to5"):
             if s and f"{e}_{s}" in df.columns:

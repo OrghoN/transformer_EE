@@ -29,8 +29,12 @@ from .loss import (
 )
 from .loss_track import plot_loss
 from .energy_plots import (
+    CALIB_SUFFIX,
+    DEFAULT_RECO_CALIBRATION,
     DEFAULT_RECO_ESTIMATORS,
     FOCUS_Y_CLIP_PCT,
+    calibrated_label,
+    calibration_factor,
     LOW_E_SCORE_BIN_GEV,
     LOW_E_SCORE_RANGE,
     focus_bin_edges,
@@ -590,16 +594,64 @@ class MVtrainer:
 
         if not getattr(self, "_reco_reference_written", False):
             reco_cfg = self.input_d.get("reco_comparison", DEFAULT_RECO_ESTIMATORS)
-            ref = {"target": tname, **kw, "estimators": {}}
+            calib = self._reco_calibration(val_tgt)
+            ref = {"target": tname, **kw, "estimators": {},
+                   "calibration": {col: k for (t, col), k in calib.items() if t == tname}}
             for col in reco_cfg.get(tname, []):
                 if col in extra and len(extra[col]) == n_valid:
                     ref["estimators"][col] = {
                         s: low_energy_score(true, extra[col], m, **kw) for s, m in selections.items()
                     }
+                    k = calib.get((tname, col))
+                    if k is not None:
+                        ref["estimators"][col + CALIB_SUFFIX] = {
+                            s: low_energy_score(true, extra[col] / k, m, **kw)
+                            for s, m in selections.items()
+                        }
             with open(os.path.join(self.save_path, "reco_reference.json"), "w") as f:
                 json.dump(ref, f, indent=2)
             self._reco_reference_written = True
         return row
+
+    def _reco_calibration(self, val_tgt) -> Dict[tuple, float]:
+        """(target, reco column) -> calibration constant k, for the standard estimators that the
+        energy-dependence figures show calibrated (est / k instead of est). Computed once, on the
+        validation set, and cached (it does not depend on the model).
+
+        Config (optional): "reco_calibration" {column: "auto" | number}; default
+        {"shwCalE": "auto"}. "auto" = energy_plots.calibration_factor on passAnaFull (all
+        validation events if passAnaFull is not an eval column): the median over 0.05 GeV
+        bins in true 0.3-1.5 GeV of the per-bin median of est / true. A number fixes k.
+        {} switches the calibration off (raw estimators, as before 2026-12).
+        """
+        if hasattr(self, "_reco_calib_cache"):
+            return self._reco_calib_cache
+        cal_cfg = self.input_d.get("reco_calibration", DEFAULT_RECO_CALIBRATION)
+        reco_cfg = self.input_d.get("reco_comparison", DEFAULT_RECO_ESTIMATORS)
+        extra = self._valid_eval_columns()
+        n_valid = len(val_tgt)
+        mask, where = None, "all validation events"
+        if "passAnaFull" in extra and len(extra["passAnaFull"]) == n_valid:
+            mask, where = extra["passAnaFull"] > 0.5, "passAnaFull"
+        out: Dict[tuple, float] = {}
+        for j, name in enumerate(self.input_d["target"]):
+            for col in reco_cfg.get(name, []):
+                if col not in cal_cfg or col not in extra or len(extra[col]) != n_valid:
+                    continue
+                spec = cal_cfg[col]
+                if spec == "auto":
+                    k = calibration_factor(val_tgt[:, j].astype(np.float64), extra[col], mask)
+                    how = f"median response est/true over 0.05 GeV bins in 0.3-1.5 GeV, {where}"
+                else:
+                    k, how = float(spec), "fixed in the config"
+                if math.isfinite(k) and k > 0:
+                    out[(name, col)] = float(k)
+                    print(f"[INFO] {col} vs {name}: calibration k = {k:.4f} ({how}); "
+                          f"the energy-dependence figures show {col} / k")
+                else:
+                    print(f"[WARN] {col} vs {name}: no calibration constant (k = {k}); shown raw")
+        self._reco_calib_cache = out
+        return out
 
     def _valid_eval_columns(self) -> Dict[str, np.ndarray]:
         """Raw config "eval_columns" of the validation set (row order = validloader order,
@@ -624,13 +676,18 @@ class MVtrainer:
             save_path/energy_dependence_<target>_focus.png  0.2-1.5 GeV, same fine bins
         The binned numbers of all epochs so far are written to energy_dependence.csv (column
         "range" = full / lowE / focus).
+        Standard estimators listed in "reco_calibration" (default: shwCalE) are drawn
+        calibrated, as est / k (see _reco_calibration); their CSV estimator name is
+        <column>_calib and k is in reco_reference.json ("calibration").
         Config (optional): "reco_comparison" {target: [eval column, ...]},
+        "reco_calibration" {column: "auto" | k},
         "energy_bins" {target: [full-range bin edges in GeV]},
         "energy_bins_lowE" {target: [low-energy bin edges in GeV]} and
         "energy_bins_focus" {target: [focus bin edges in GeV]}.
         """
         extra = self._valid_eval_columns()
         reco_cfg = self.input_d.get("reco_comparison", DEFAULT_RECO_ESTIMATORS)
+        calib = self._reco_calibration(val_tgt)
         bins_cfg = {
             "full": self.input_d.get("energy_bins", {}),
             "lowE": self.input_d.get("energy_bins_lowE", {}),
@@ -648,9 +705,15 @@ class MVtrainer:
         for j, name in enumerate(self.input_d["target"]):
             true = val_tgt[:, j].astype(np.float64)
             estimators = {"transformer": val_out[:, j].astype(np.float64)}
+            labels: Dict[str, str] = {}
             for col in reco_cfg.get(name, []):
                 if col in extra and len(extra[col]) == n_valid:
-                    estimators[col] = extra[col]
+                    k = calib.get((name, col))
+                    if k is None:
+                        estimators[col] = extra[col]
+                    else:   # calibrated: est / k (CSV estimator name <col>_calib)
+                        estimators[col + CALIB_SUFFIX] = extra[col] / k
+                        labels[col + CALIB_SUFFIX] = calibrated_label(col, k)
                 elif not getattr(self, "_warned_missing_reco", False):
                     print(f"[WARN] reco estimator '{col}' for {name} is not in eval_columns; skipped")
             safe = name.replace("/", "_").replace(" ", "_")
@@ -670,6 +733,7 @@ class MVtrainer:
                     true, estimators, selections, self._energy_bin_edges[key],
                     os.path.join(self.save_path, f"energy_dependence_{safe}{suffix}.png"),
                     target=name, epoch=epoch_pos, range_label=range_label, y_clip=y_clip,
+                    labels=labels,
                 )
         self._warned_missing_reco = True
 

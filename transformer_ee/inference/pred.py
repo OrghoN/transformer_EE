@@ -13,6 +13,7 @@ from transformer_ee.utils.target_transform import to_physical
 import numpy as np
 import time
 from transformer_ee.utils import get_gpu
+from transformer_ee.utils.event_selection import warn_outside_selection
 from transformer_ee.dataloader.pd_dataset import Normalized_pandas_Dataset_with_cache
 from .load_model_checkpoint import load_model_checkpoint
 
@@ -42,6 +43,8 @@ class Predictor:
             os.path.join(self.model_dir, "input.json"), encoding="UTF-8", mode="r"
         ) as fc:
             self.train_config = json.load(fc)
+        # a model trained with event_selection.all is only valid inside that cut
+        warn_outside_selection(dtframe, self.train_config, what="input")
         print("Loading model...")
         self.net = load_model_checkpoint(self.model_dir)
         self.net.eval()

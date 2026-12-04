@@ -98,6 +98,8 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
         raise NotImplementedError("log_inputs is implemented for the numpy and pandas paths only")
     if dataframe_type != "numpy" and config.get("weight_per_target"):
         raise NotImplementedError("weight_per_target is implemented for dataframe_type 'numpy' only")
+    if dataframe_type != "numpy" and config.get("event_selection"):
+        raise NotImplementedError("event_selection is implemented for dataframe_type 'numpy' only")
 
     # Per-sample cache of the pandas/polars datasets. With num_workers > 0 every DataLoader
     # worker fills its own private copy of the cache, and the workers are recreated at each

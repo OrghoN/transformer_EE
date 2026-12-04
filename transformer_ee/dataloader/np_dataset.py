@@ -26,6 +26,7 @@ from transformer_ee.dataloader.np_reader import (
     split_indices,
     train_statistics,
 )
+from transformer_ee.utils.event_selection import apply_event_selection
 from transformer_ee.utils.input_transform import apply_log_inputs_to_arrays
 from transformer_ee.utils.weights import create_weighter
 
@@ -122,6 +123,8 @@ def get_numpy_dataloaders(config: dict):
         "array_cache":    directory to save/load the raw arrays as .npy (skips re-reading the
                           CSV on later runs). Put it on large storage, not /exp/nova/app.
         "read_block_mib": block size for reading the CSV (default 64).
+        "event_selection": {"all": {col: [lo, hi]}, "train": {col: [lo, hi]}}, see
+                          transformer_ee/utils/event_selection.py.
         "num_workers_valid": workers for the validation loader (default min(num_workers, 2)).
                           Kept small to limit the number of processes (and memory); building
                           events from the arrays is cheap and validation is limited by the GPU.
@@ -129,6 +132,11 @@ def get_numpy_dataloaders(config: dict):
     arrays = load_or_read_arrays(config, cache_dir=config.get("array_cache"))
     n_events = len(arrays["offsets"]) - 1
     train_rows, valid_rows, test_rows = split_indices(n_events, config)
+    # optional "event_selection": filters the row indices on raw values, so the statistics and
+    # the weights below are computed on the selected training events only
+    train_rows, valid_rows, test_rows = apply_event_selection(
+        arrays, config, train_rows, valid_rows, test_rows
+    )
 
     apply_log_inputs_to_arrays(arrays, config)  # optional "log_inputs"; before the statistics
     stat = train_statistics(arrays, train_rows)

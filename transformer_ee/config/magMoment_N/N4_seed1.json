@@ -1,0 +1,176 @@
+{
+    "data_path": "transformer_ee/data/nova/magMomentAna/mag_moment_data.csv.xz",
+    "model_phys_name": "nova_magMomentAna_nd_fhc_N4_seed1",
+    "num_workers": 10,
+    "dataframe_type": "numpy",
+    "vector": [
+        "png.dir.x",
+        "png.dir.y",
+        "png.dir.z",
+        "png.start.x",
+        "png.start.y",
+        "png.start.z",
+        "png.bpf[0].energy",
+        "png.bpf[0].overlapE",
+        "png.bpf[0].momentum.x",
+        "png.bpf[0].momentum.y",
+        "png.bpf[0].momentum.z",
+        "png.bpf[1].energy",
+        "png.bpf[1].overlapE",
+        "png.bpf[1].momentum.x",
+        "png.bpf[1].momentum.y",
+        "png.bpf[1].momentum.z",
+        "png.bpf[2].energy",
+        "png.bpf[2].overlapE",
+        "png.bpf[2].momentum.x",
+        "png.bpf[2].momentum.y",
+        "png.bpf[2].momentum.z",
+        "png.len",
+        "png.nhit",
+        "png.nhitx",
+        "png.nhity",
+        "png.nplane",
+        "png.calE"
+    ],
+    "scalar": [
+        "calE",
+        "remPngCalE",
+        "nHit",
+        "orphCalE",
+        "lowGain",
+        "shwCalE",
+        "theta",
+        "nPng",
+        "shwEFrac",
+        "vtxE",
+        "gap"
+    ],
+    "target": [
+        "trueLepE"
+    ],
+    "weight": {
+        "name": "TargetSpectrumWeights",
+        "kwargs": {
+            "edges_lin": [
+                0.0,
+                2.0,
+                0.05
+            ],
+            "edges_tail": [],
+            "focus_range": [
+                0.1,
+                1.5
+            ],
+            "tail_level": 0.3,
+            "alpha": 0.05,
+            "max_weight": 20.0,
+            "placeholder_weight": 1.0
+        }
+    },
+    "noise": {
+        "name": "gaussian",
+        "mean": 0,
+        "std": 0.05,
+        "vector": [
+            "png.calE",
+            "png.bpf[0].overlapE",
+            "png.bpf[1].overlapE",
+            "png.bpf[2].overlapE"
+        ],
+        "scalar": [
+            "calE",
+            "orphCalE",
+            "remPngCalE",
+            "shwCalE"
+        ],
+        "mode": "coherent"
+    },
+    "eval_columns": [
+        "passAnaPresel",
+        "passAnaFull",
+        "shwCalE",
+        "nueRecoLepE",
+        "nueRecoE",
+        "isNuoneSig",
+        "isNueCC",
+        "isNumuCC",
+        "isNC",
+        "mode",
+        "run",
+        "subrun",
+        "evt",
+        "subevt"
+    ],
+    "max_num_prongs": 10,
+    "batch_size_train": 2048,
+    "batch_size_valid": 256,
+    "batch_size_test": 3000,
+    "test_size": 0.2,
+    "valid_size": 0.04,
+    "seed": 0,
+    "loss": {
+        "kwargs": {
+            "coefficients": [
+                1.0
+            ],
+            "base_loss_names": [
+                "masked mean absolute percentage error"
+            ]
+        }
+    },
+    "optimizer": {
+        "name": "AdamW",
+        "kwargs": {
+            "lr": 0.0001
+        }
+    },
+    "model": {
+        "name": "Transformer_EE_MV",
+        "epochs": 12,
+        "kwargs": {
+            "nhead": 9,
+            "num_layers": 12,
+            "d_model": 288,
+            "dim_feedforward": 1152,
+            "norm_first": true
+        }
+    },
+    "save_path": "save/model/NOvA/magMomentAna/nd_fhc_N",
+    "early_stopping": {
+        "enabled": false
+    },
+    "lr_schedule": {
+        "name": "cosine",
+        "warmup_epochs": 1,
+        "min_lr": 1e-06
+    },
+    "ema": {
+        "decay": 0.999
+    },
+    "model_selection": {
+        "metric": "lowE_passAnaFull_score",
+        "smooth_epochs": 2
+    },
+    "resume": true,
+    "torch_seed": 1,
+    "reco_calibration": {
+        "shwCalE": "auto"
+    },
+    "event_selection": {
+        "all": {
+            "shwCalE": [
+                0.0,
+                2.0
+            ]
+        },
+        "train": {
+            "trueLepE": [
+                0.0,
+                1000000000.0
+            ]
+        }
+    },
+    "weight_per_target": true,
+    "n4_from": "N1_rangecut",
+    "variant": "N4_seed1"
+}

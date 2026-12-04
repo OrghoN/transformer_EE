@@ -114,6 +114,15 @@ class MVtrainer:
     # ------------------------------------------------------------------
 
     def __init__(self, input_d: dict, logger: BaseLogger | None = None):
+        # Optional "torch_seed": seeds torch/numpy/python RNGs (weight init, shuffling, noise)
+        # before anything is built. "seed" only fixes the train/valid/test split, so two runs
+        # that differ only in torch_seed are evaluated on the same events.
+        if input_d.get("torch_seed") is not None:
+            ts = int(input_d["torch_seed"])
+            torch.manual_seed(ts)
+            np.random.seed(ts)
+            random.seed(ts)
+            print("torch_seed:", ts)
         self.gpu_device = get_gpu()
         self.input_d = input_d
         self.logger = logger

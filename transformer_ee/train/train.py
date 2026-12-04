@@ -2,9 +2,11 @@
 
 """A module for training a model – revised with richer bookkeeping."""
 
+import contextlib
 import json
 import os
 import math
+import random
 from typing import Dict, List
 
 import numpy as np
@@ -28,6 +30,7 @@ from .loss import (
     weight_column,
 )
 from .loss_track import plot_loss
+from .lr_schedule import lr_at, parse_lr_schedule
 from .energy_plots import (
     CALIB_SUFFIX,
     DEFAULT_RECO_CALIBRATION,
@@ -129,6 +132,43 @@ class MVtrainer:
         self.net = create_model(self.input_d).to(self.gpu_device)
         self._init_log_output_bias()
         self.optimizer = create_optimizer(self.input_d, self.net)
+
+        # Optional "lr_schedule" (see lr_schedule.py): the learning rate is set before every
+        # optimizer step from the global batch index; without it the lr stays constant.
+        self.lr_schedule = parse_lr_schedule(self.input_d.get("lr_schedule"))
+        self.base_lrs = [float(g["lr"]) for g in self.optimizer.param_groups]
+        self.current_lr = self.base_lrs[0] if self.base_lrs else float("nan")
+
+        # Optional "ema": {"decay": 0.999}. An exponential moving average of the weights,
+        # updated after every optimizer step. Validation, model selection and all saved
+        # checkpoints (best_model.zip, last_model*.zip) then use the EMA weights; the training
+        # loss is that of the raw weights. Removes most of the epoch-to-epoch wobble.
+        self.ema = None
+        ema_cfg = self.input_d.get("ema")
+        if ema_cfg:
+            from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn  # pylint: disable=C0415
+
+            decay = float(ema_cfg.get("decay", 0.999))
+            self.ema = AveragedModel(
+                self.net, multi_avg_fn=get_ema_multi_avg_fn(decay), use_buffers=True
+            )
+            print(f"EMA of the weights on, decay {decay}")
+
+        # Optional "amp": "bf16" -> forward pass and loss of the TRAINING step under
+        # torch.autocast(bfloat16) on CUDA (no GradScaler needed). Validation and test stay fp32.
+        amp = self.input_d.get("amp")
+        if amp not in (None, False, "bf16"):
+            raise ValueError(f'amp must be "bf16" or absent, got {amp!r}')
+        self.amp_bf16 = amp == "bf16" and self.gpu_device.type == "cuda"
+        if amp == "bf16" and not self.amp_bf16:
+            print("[WARN] amp bf16 requested but no CUDA device; training in fp32")
+        elif self.amp_bf16:
+            print("bf16 autocast on for the training step")
+
+        # Optional "resume": true -> after every epoch the full training state is written to
+        # resume_state.pt in the model directory, and a new start of the same config (same
+        # directory, since the name is the config hash) continues after the last finished epoch.
+        self.resume = bool(self.input_d.get("resume", False))
         # Tracks the best (minimum) validation loss observed so far.
         # For minimization objectives, +inf is the correct scale-independent sentinel.
         self.best_val_loss_sentinel = float("inf")
@@ -262,6 +302,124 @@ class MVtrainer:
                     print(f"[INFO] log target {self.input_d['target'][j]}: output bias set to "
                           f"median log E = {float(layer.bias[j]):+.3f}")
 
+    # ------------------------------------------------------------------
+    # lr schedule, EMA, mixed precision, resume
+    # ------------------------------------------------------------------
+
+    def _eval_net(self):
+        """The weights that are validated and saved: the EMA copy if configured, else the net."""
+        return self.ema.module if self.ema is not None else self.net
+
+    def _autocast(self):
+        if self.amp_bf16:
+            return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+        return contextlib.nullcontext()
+
+    def _set_lr(self, step: int, steps_per_epoch: int):
+        if self.lr_schedule is None:
+            return
+        for g, base in zip(self.optimizer.param_groups, self.base_lrs):
+            g["lr"] = lr_at(step, steps_per_epoch, self.epochs, base, self.lr_schedule)
+        self.current_lr = self.optimizer.param_groups[0]["lr"]
+
+    def _resume_path(self) -> str:
+        return os.path.join(self.save_path, "resume_state.pt")
+
+    def _save_resume_state(self, next_epoch: int, finished: bool):
+        """Everything needed to continue after `next_epoch` finished epochs, written atomically
+        (tmp file + rename) so that a kill during the write leaves the previous state intact.
+        best_model.zip / last_model*.zip stay plain weight files."""
+        cuda = torch.cuda.is_available()
+        state = {
+            "format": 1,
+            "config_hash": hash_dict(self.input_d),
+            "next_epoch": int(next_epoch),
+            "finished": bool(finished),
+            "model": self.net.state_dict(),
+            "optimizer": self.optimizer.state_dict(),
+            "ema": self.ema.state_dict() if self.ema is not None else None,
+            "global_step": int(self.global_step),
+            "current_lr": float(self.current_lr),
+            "train_loss": [float(x) for x in self.train_loss_list_per_epoch],
+            "valid_loss": [float(x) for x in self.valid_loss_list_per_epoch],
+            "train_comp": [x.detach().cpu().tolist() for x in self.train_comp_loss_per_epoch],
+            "valid_comp": [x.detach().cpu().tolist() for x in self.valid_comp_loss_per_epoch],
+            "epoch_history": getattr(self, "epoch_history", []),
+            "energy_dependence_rows": getattr(self, "_energy_dependence_rows", []),
+            "best": {
+                "sentinel": self.best_val_loss_sentinel,
+                "epoch": self.best_model_epoch,
+                "val_loss": self.best_model_val_loss,
+                "selection_value": self.best_model_selection_value,
+            },
+            "last": {"epoch": self.last_model_epoch, "val_loss": self.last_model_val_loss},
+            "epoch_checkpoint_history": list(self._epoch_checkpoint_history),
+            "early_stop": {"triggered": self.early_stop_triggered, "epoch": self.early_stop_epoch},
+            "rng": {
+                "python": random.getstate(),
+                "numpy": np.random.get_state(),
+                "torch": torch.get_rng_state(),
+                "cuda": torch.cuda.get_rng_state_all() if cuda else None,
+            },
+        }
+        tmp = self._resume_path() + ".tmp"
+        torch.save(state, tmp)
+        os.replace(tmp, self._resume_path())
+
+    def _load_resume_state(self) -> int:
+        """Restore resume_state.pt if present; return the first epoch to run (0 = fresh start,
+        self.epochs = training already finished)."""
+        path = self._resume_path()
+        if not os.path.exists(path):
+            print("resume: no resume_state.pt in", self.save_path, "-> starting from epoch 1")
+            return 0
+        # our own file; contains numpy/python RNG states, hence weights_only=False
+        st = torch.load(path, map_location="cpu", weights_only=False)
+        if st.get("config_hash") != hash_dict(self.input_d):
+            raise RuntimeError(f"{path} was written by a different config; move it away to start fresh")
+        self.net.load_state_dict(st["model"])
+        self.optimizer.load_state_dict(st["optimizer"])
+        if self.ema is not None:
+            if st.get("ema") is None:
+                raise RuntimeError(f"{path} has no EMA state but the config asks for one")
+            self.ema.load_state_dict(st["ema"])
+        self.global_step = int(st["global_step"])
+        self.current_lr = float(st.get("current_lr", self.current_lr))
+        dev = self.gpu_device
+        self.train_loss_list_per_epoch = [torch.tensor(v) for v in st["train_loss"]]
+        self.valid_loss_list_per_epoch = [torch.tensor(v) for v in st["valid_loss"]]
+        self.train_comp_loss_per_epoch = [torch.tensor(v, device=dev) for v in st["train_comp"]]
+        self.valid_comp_loss_per_epoch = [torch.tensor(v, device=dev) for v in st["valid_comp"]]
+        self.epoch_history = list(st["epoch_history"])
+        self._energy_dependence_rows = list(st["energy_dependence_rows"])
+        b = st["best"]
+        self.best_val_loss_sentinel = b["sentinel"]
+        self.best_model_epoch = b["epoch"]
+        self.best_model_val_loss = b["val_loss"]
+        self.best_model_selection_value = b["selection_value"]
+        self.last_model_epoch = st["last"]["epoch"]
+        self.last_model_val_loss = st["last"]["val_loss"]
+        self._epoch_checkpoint_history = list(st["epoch_checkpoint_history"])
+        self.early_stop_triggered = st["early_stop"]["triggered"]
+        self.early_stop_epoch = st["early_stop"]["epoch"]
+        rng = st["rng"]
+        random.setstate(rng["python"])
+        np.random.set_state(rng["numpy"])
+        torch.set_rng_state(rng["torch"])
+        if rng.get("cuda") is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all(rng["cuda"])
+        nxt = int(st["next_epoch"])
+        if st.get("finished"):
+            print(f"resume: training already finished ({nxt} epochs) -> skipping to the test evaluation")
+            return self.epochs
+        print(f"resume: continuing after epoch {nxt} of {self.epochs} (state from {path})")
+        return nxt
+
+    def remove_resume_state(self):
+        """Delete resume_state.pt (call after the test evaluation has been written)."""
+        if os.path.exists(self._resume_path()):
+            os.remove(self._resume_path())
+
     def _check_tensor(self, name: str, t: torch.Tensor, max_print: int = 3):
         """Debug helper: print NaN/Inf and basic stats for a tensor."""
         if t is None:
@@ -299,13 +457,17 @@ class MVtrainer:
         # Monitoring: loss.png, accuracy_<target>.png and energy_dependence_<target>.png are
         # redrawn once per epoch, after the end-of-epoch validation pass.
 
-        for epoch in range(self.epochs):
+        steps_per_epoch = len(self.trainloader)
+        start_epoch = self._load_resume_state() if self.resume else 0
+
+        for epoch in range(start_epoch, self.epochs):
             # ------------------- training -------------------
             self.net.train()
             epoch_total_loss = []
             comp_sum = torch.zeros(n_vars, device=self.gpu_device)
 
             for batch_idx, batch in enumerate(self.trainloader):
+                self._set_lr(epoch * steps_per_epoch + batch_idx, steps_per_epoch)
                 vec, sca, msk, tgt, wgt = [x.to(self.gpu_device) for x in batch]
 
                 # ---- ONE-TIME DEEP CHECK ON FIRST BATCH ----
@@ -322,7 +484,9 @@ class MVtrainer:
                         self._check_tensor(f"tgt[:, {j}]", col)
                     print("=== END first batch sanity check ===\n")
 
-                out = self.net.forward(vec, sca, msk)
+                with self._autocast():
+                    out = self.net.forward(vec, sca, msk)
+                out = out.float()   # loss in fp32 (no-op without autocast)
 
                 if epoch == 0 and batch_idx == 0:
                     print("\n=== DEBUG: First forward pass output ===")
@@ -364,6 +528,8 @@ class MVtrainer:
                     print("=== END gradient check ===\n")
         
                 self.optimizer.step()
+                if self.ema is not None:
+                    self.ema.update_parameters(self.net)
 
                 epoch_total_loss.append(lcl_loss.detach())
                 # ---- W&B per-step logging (main process only) ----
@@ -420,6 +586,8 @@ class MVtrainer:
             # ------------------- bookkeeping & plots -------------------
             # loss.png is drawn by _record_epoch, not here.
             should_stop = self._checkpoint_and_plot(epoch, scheme="LCL", n_vars=n_vars, plot=False)
+            if self.resume:
+                self._save_resume_state(epoch + 1, finished=should_stop or epoch + 1 >= self.epochs)
             if should_stop:
                 break
 
@@ -433,21 +601,22 @@ class MVtrainer:
     # ------------------------------------------------------------------
 
     def _validate_LCL(self, loss_kwargs, base_loss_names, coeffs, n_vars):
-        """One pass over the validation set.
+        """One pass over the validation set, with the EMA weights when "ema" is configured.
 
         Returns (mean LCL loss, per-component loss, predictions, targets); predictions and
         targets are CPU numpy arrays of shape (n_valid, n_targets) in physical units (the
         targets are not normalised by the dataset; log-transformed outputs are converted with
         to_physical).
         """
-        self.net.eval()
+        net = self._eval_net()
+        net.eval()
         val_losses = []
         comp_val_sum = torch.zeros(n_vars, device=self.gpu_device)
         outs, tgts = [], []
         with torch.no_grad():
             for batch in self.validloader:
                 vec, sca, msk, tgt, wgt = [x.to(self.gpu_device) for x in batch]
-                out = self.net.forward(vec, sca, msk)
+                out = net.forward(vec, sca, msk)
                 lcl_loss = linear_combination_loss(out, tgt, weight=wgt, **loss_kwargs)
                 for j, (name, coef) in enumerate(zip(base_loss_names, coeffs)):
                     comp_val_sum[j] += (
@@ -497,6 +666,7 @@ class MVtrainer:
             "epoch": float(epoch_pos),
             "train_loss": float(torch.mean(torch.tensor(train_losses)).item()) if train_losses else float("nan"),
             "valid_loss": float(val_loss.item()),
+            "lr": float(self.current_lr),   # learning rate of the last batch of the epoch
         }
         for j, name in enumerate(target_names):
             row[f"train_loss_{name}"] = float(train_comp[j].item())
@@ -752,9 +922,11 @@ class MVtrainer:
     def train_LCL_wPredInvMass(self):
         """Hybrid loss training with richer analytics."""
         if (log_target_columns(self.input_d) or self.input_d.get("weight_per_target", False)
-                or self.selection_metric):
+                or self.selection_metric or self.ema is not None or self.lr_schedule is not None
+                or self.resume or self.amp_bf16):
             raise NotImplementedError(
-                "target_transform 'log', weight_per_target and model_selection are only supported "
+                "target_transform 'log', weight_per_target, model_selection, ema, lr_schedule, "
+                "resume and amp are only supported "
                 "by train_LCL (the invariant-mass term assumes outputs in GeV and one weight per "
                 "event; the low-energy metrics are computed by train_LCL's per-epoch monitoring)"
             )
@@ -965,7 +1137,7 @@ class MVtrainer:
         current_val_loss = float(self.valid_loss_list_per_epoch[-1].detach().cpu().item())
 
         # Always write the latest model checkpoint for recovery/resume-style workflows.
-        torch.save(self.net.state_dict(), os.path.join(self.save_path, "last_model.zip"))
+        torch.save(self._eval_net().state_dict(), os.path.join(self.save_path, "last_model.zip"))
         self.last_model_epoch = epoch
         self.last_model_val_loss = current_val_loss
 
@@ -973,7 +1145,7 @@ class MVtrainer:
         if self.keep_last_n_epoch_checkpoints > 0:
             epoch_ckpt_name = f"last_model_epoch_{epoch:04d}.zip"
             epoch_ckpt_path = os.path.join(self.save_path, epoch_ckpt_name)
-            torch.save(self.net.state_dict(), epoch_ckpt_path)
+            torch.save(self._eval_net().state_dict(), epoch_ckpt_path)
             self._epoch_checkpoint_history.append(epoch_ckpt_name)
             while len(self._epoch_checkpoint_history) > self.keep_last_n_epoch_checkpoints:
                 stale = self._epoch_checkpoint_history.pop(0)
@@ -989,7 +1161,7 @@ class MVtrainer:
             self.best_model_epoch = epoch
             self.best_model_val_loss = current_val_loss
             self.best_model_selection_value = current_sel
-            torch.save(self.net.state_dict(), os.path.join(self.save_path, "best_model.zip"))
+            torch.save(self._eval_net().state_dict(), os.path.join(self.save_path, "best_model.zip"))
             what = self.selection_metric or "validation loss"
             print(f"model saved with best {what}: {self.best_val_loss_sentinel:0.4f}")
 

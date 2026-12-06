@@ -434,18 +434,23 @@ def cmd_build(a):
         for v in VARIANTS:
             path = os.path.join(a.out, f"eval_{a.sample}_{v}.csv")
             sel = full.filter(pl.col("variant") == v).select(["file_id", "row_idx"] + extra)
-            n = _write_eval_csv(files[v], sel, hdrs[v], extra, path)
+            n = _write_eval_csv(files[v], sel, hdrs[v], extra, path, overwrite=a.overwrite)
             report["csv"][v] = {"path": path, "rows": n}
     write_json(os.path.join(a.out, f"build_report_{a.sample}.json"), report)
 
 
-def _write_eval_csv(files, sel, header, extra, path):
-    """Copy the selected rows (file_id, row_idx) of the source CSVs, full columns, + extra."""
+def _write_eval_csv(files, sel, header, extra, path, overwrite=False):
+    """Copy the selected rows (file_id, row_idx) of the source CSVs, full columns, + extra.
+
+    Written to <path>.tmp and renamed at the end, so an interrupted build never leaves a
+    partial CSV under the final name. An existing CSV is replaced only with overwrite=True
+    (build --overwrite): it may come from another build (other test keys, other inputs)."""
     pl = _pl()
-    if os.path.exists(path):
-        raise SystemExit(f"{path} exists; will not overwrite")
+    if os.path.exists(path) and not overwrite:
+        raise SystemExit(f"{path} exists; will not overwrite (pass --overwrite to replace it)")
+    tmp = path + ".tmp"
     n = 0
-    with open(path, "w", encoding="utf-8", newline="") as out:
+    with open(tmp, "w", encoding="utf-8", newline="") as out:
         out.write(",".join(header + extra) + "\n")
         for fid, f in enumerate(files):
             s = sel.filter(pl.col("file_id") == fid).drop("file_id")
@@ -456,6 +461,7 @@ def _write_eval_csv(files, sel, header, extra, path):
             df = df.join(s, on="row_idx", how="inner").drop("row_idx").select(header + extra)
             out.write(df.write_csv(include_header=False))
             n += df.height
+    os.replace(tmp, path)
     print(f"wrote {path} ({n} rows)")
     return n
 
@@ -1081,6 +1087,8 @@ def main(argv=None):
     s.add_argument("--keep", choices=["presel_any", "all"], default="presel_any")
     s.add_argument("--csv", action="store_true", help="also write eval_<sample>_<variant>.csv for infer")
     s.add_argument("--max-files", type=int, default=0, help="pilot: first N files per variant")
+    s.add_argument("--overwrite", action="store_true",
+                   help="with --csv: replace existing eval_<sample>_<variant>.csv files")
     s.add_argument("--out", required=True)
 
     s = sub.add_parser("infer")

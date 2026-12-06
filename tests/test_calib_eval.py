@@ -130,6 +130,17 @@ class Build(unittest.TestCase):
         self.assertIn("match_id", df.columns)
         self.assertEqual(df.height, 6)
 
+    def test_csv_overwrite(self):
+        self._build("--csv")
+        out = os.path.join(self.tmp.name, "out", "eval_toy_nominal.csv")
+        with open(out, "w", encoding="utf-8") as f:          # stale/partial CSV from an earlier run
+            f.write("stale\n")
+        with self.assertRaises(SystemExit):                    # refuses without --overwrite
+            self._build("--csv")
+        self._build("--csv", "--overwrite")
+        self.assertEqual(sum(1 for _ in open(out)) - 1, 6)
+        self.assertFalse(os.path.exists(out + ".tmp"))
+
     def test_testkeys_mode(self):
         rep, t = self._build("--testkeys", self.tk_path)
         self.assertEqual(rep["testsplit"]["key_matches"], 5)

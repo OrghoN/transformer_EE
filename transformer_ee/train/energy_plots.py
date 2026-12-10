@@ -304,7 +304,7 @@ def draw_energy_dependence(binned: Dict[str, Dict[str, Dict[str, np.ndarray]]],
     )
     fig.tight_layout()
     os.makedirs(os.path.dirname(out_file) or ".", exist_ok=True)
-    fig.savefig(out_file, dpi=150)
+    fig.savefig(out_file, dpi=150, transparent=True)
     plt.close(fig)
 
 

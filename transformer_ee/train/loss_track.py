@@ -96,5 +96,5 @@ def plot_loss(metrics: Dict[str, ArrayLike], save_path: str, *, filename: str = 
     fig.tight_layout()
 
     os.makedirs(save_path, exist_ok=True)
-    fig.savefig(os.path.join(save_path, filename), dpi=200)
+    fig.savefig(os.path.join(save_path, filename), dpi=200, transparent=True)
     plt.close(fig)

@@ -756,7 +756,7 @@ def _response_figure(out, sample, rows):
     axes[0].legend(fontsize="small")
     fig.tight_layout()
     path = os.path.join(out, f"response_{sample}.png")
-    fig.savefig(path, dpi=140)
+    fig.savefig(path, dpi=140, transparent=True)
     plt.close(fig)
     print("wrote", path)
 

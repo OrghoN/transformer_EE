@@ -218,7 +218,7 @@ def summarize(model_dir):
     axes[0].legend(fontsize="small")
     fig.suptitle(f"{cfg.get('variant', os.path.basename(model_dir))}: test set, {sname}", fontsize="medium")
     fig.tight_layout()
-    fig.savefig(os.path.join(out_dir, "lowE_bias_resolution.png"), dpi=150)
+    fig.savefig(os.path.join(out_dir, "lowE_bias_resolution.png"), dpi=150, transparent=True)
     plt.close(fig)
 
     # migration matrices (row = true bin, normalised per true bin)

@@ -1,6 +1,5 @@
 """
-Train one variant of the low-energy study (docs/2026-11-26_plan_low_energy_optimisation.md,
-docs/2026-12-03_queue_status_and_next_training_round.md).
+Train one variant of the low-energy study (top-level docs/transformer_n0.md §3–4).
 
     python -u train_script_nova_lowE.py transformer_ee/config/magMoment_N/N1_rangecut.json
 

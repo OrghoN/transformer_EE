@@ -1,6 +1,5 @@
 """
-Test-set evaluation of the low-energy study (docs/2026-11-26_plan_low_energy_optimisation.md §3.8,
-§3.9). Reads what MVtrainer.eval() writes into a model directory:
+Test-set evaluation of the low-energy study (top-level docs/transformer_n0.md §4.4). Reads what MVtrainer.eval() writes into a model directory:
 
     result.npz                  trueval, prediction (GeV; log targets already converted)
     test_eval_columns.parquet   the config "eval_columns" of the test set, row-aligned

@@ -1,6 +1,6 @@
 """
-Generate the run configs of the low-energy study (docs/2026-11-26_plan_low_energy_optimisation.md
-§3.9) from the ND FHC baseline config. Each variant changes ONE thing relative to R0, except the
+Generate the run configs of the low-energy study (top-level docs/transformer_n0.md
+§3) from the ND FHC baseline config. Each variant changes ONE thing relative to R0, except the
 combined runs R8-R10. Every config gets a "variant" key, so each run lands in its own
 model_<hash> directory and can be identified from its input.json.
 

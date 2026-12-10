@@ -3,8 +3,7 @@
 Calibration-shift tests of trained transformer_ee models, and the counting-vs-shape-fit
 sensitivity of the nu magnetic-moment analysis.
 
-Plan and physics: docs/2026-12-06_calibration_tests_and_training_decision.md (section 4) and
-docs/2026-12-06_counting_vs_shape_fit_and_transformer.md (top-level docs/ of the work area).
+Method, results and how to run: docs/transformer_n0.md §5 (top-level docs/ of the work area).
 
 Sub-commands (each writes files into --out; run them in this order)
 ------------------------------------------------------------------------

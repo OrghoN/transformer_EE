@@ -1,6 +1,6 @@
 """
 Generate the run configs of the second low-energy round, N0-N4
-(docs/2026-12-03_queue_status_and_next_training_round.md §4), from the ND FHC baseline config.
+(top-level docs/transformer_n0.md §3.2), from the ND FHC baseline config.
 
     python transformer_ee/config/magMoment_N/make_configs.py               # N4 = N1 with seed 1
     python transformer_ee/config/magMoment_N/make_configs.py --n4-from N3  # once N1-N3 are in

@@ -53,6 +53,19 @@ MIN_COUNT = 20
 # ------------------------------------------------------------------------------------------
 # weighted statistics
 # ------------------------------------------------------------------------------------------
+
+def _nova_colour(name, slot):
+    """Estimator colour, NOvA line cycle; same rule as transformer_ee/train/energy_plots.estimator_colour."""
+    cyc = ["#000000", "#EE0000", "#0000EE", "#009E73", "#CC79A7", "#56B4E9", "#F0E442"]
+    n = name.lower()
+    if n.startswith(("transformer", "n0", "pred")):
+        return cyc[1]
+    if n.startswith("shwcale"):
+        return cyc[2]
+    if n.startswith("nuereco"):
+        return cyc[3]
+    return cyc[4 + slot % 3]
+
 def wpercentile(x, q, w=None):
     """Percentiles q (0-100) of x with optional non-negative weights w."""
     x = np.asarray(x, dtype=float)
@@ -196,7 +209,6 @@ def summarize(model_dir):
     # figure: median and IQR band per estimator, passAnaFull (or all)
     sname = "passAnaFull" if "passAnaFull" in sels else "all"
     fig, axes = plt.subplots(1, 2, figsize=(13, 4.8))
-    colours = ["#2a78d6", "#eb6834", "#1baf7a"]
     centres = 0.5 * (FINE_EDGES[:-1] + FINE_EDGES[1:])
     drawn = [e for e in estimators if e not in calib]    # calibrated instead of raw
     for k, ename in enumerate(drawn):
@@ -204,11 +216,11 @@ def summarize(model_dir):
         med = np.array([r["median"] for r in sub])
         res = np.array([r["res_iqr"] for r in sub])
         label = f"{ename[:-6]} / {calib[ename[:-6]]:.3f} (calibrated)" if ename.endswith("_calib") else ename
-        axes[0].plot(centres, med, "o-", ms=3, color=colours[k % 3], label=label)
+        axes[0].plot(centres, med, "o-", ms=3, color=_nova_colour(ename, k), label=label)
         axes[0].fill_between(centres, [r["q25"] for r in sub], [r["q75"] for r in sub],
-                             color=colours[k % 3], alpha=0.15, lw=0)
-        axes[1].plot(centres, res, "o-", ms=3, color=colours[k % 3], label=ename)
-    axes[0].axhline(0, color="#555555", ls="--", lw=1)
+                             color=_nova_colour(ename, k), alpha=0.15, lw=0)
+        axes[1].plot(centres, res, "o-", ms=3, color=_nova_colour(ename, k), label=ename)
+    axes[0].axhline(0, color="#666666", ls="--", lw=1)
     axes[0].set_ylabel("percent error: median, band = IQR [%]")
     axes[1].set_ylabel("IQR/2 of percent error [%]")
     for ax in axes:

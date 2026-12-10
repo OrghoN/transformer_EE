@@ -105,6 +105,19 @@ G_F = 1.166379
 ALPHA = 0.00729735257
 
 
+
+def _nova_colour(name, slot):
+    """Estimator colour, NOvA line cycle; same rule as transformer_ee/train/energy_plots.estimator_colour."""
+    cyc = ["#000000", "#EE0000", "#0000EE", "#009E73", "#CC79A7", "#56B4E9", "#F0E442"]
+    n = name.lower()
+    if n.startswith(("transformer", "n0", "pred")):
+        return cyc[1]
+    if n.startswith("shwcale"):
+        return cyc[2]
+    if n.startswith("nuereco"):
+        return cyc[3]
+    return cyc[4 + slot % 3]
+
 def sm_xsec(nu_e, el_e, pdg=14):
     """StandardModelXSec(NuE, ElE, pdg) of NuoneWeights.cxx (vectorised; ElE = total energy)."""
     nu_e = np.asarray(nu_e, dtype=float)
@@ -738,7 +751,6 @@ def _response_figure(out, sample, rows):
     except ImportError:
         return
     fig, axes = plt.subplots(1, 2, figsize=(13, 4.6), sharey=True)
-    colours = ["#2a78d6", "#eb6834", "#1baf7a", "#8a5cd1", "#c23b5e", "#6b6b6b"]
     for ax, s in zip(axes, SHIFTS):
         ests = sorted({r["estimator"] for r in rows if r["shift"] == s})
         for k, e in enumerate(ests):
@@ -746,8 +758,8 @@ def _response_figure(out, sample, rows):
             c = np.array([0.5 * (r["bin_lo"] + r["bin_hi"]) for r in sub])
             m = np.array([r["median"] for r in sub])
             q = np.array([r["iqr2"] for r in sub])
-            ax.errorbar(c, m, yerr=q, fmt="o-", ms=3, lw=1, capsize=0, color=colours[k % len(colours)], label=e)
-        ax.axhline(0, color="#555555", lw=0.8)
+            ax.errorbar(c, m, yerr=q, fmt="o-", ms=3, lw=1, capsize=0, color=_nova_colour(e, k), label=e)
+        ax.axhline(0, color="#666666", lw=0.8)
         ax.set_title(f"{sample}: {s}, matched twins, nominal passAnaFull")
         ax.set_xlabel("true trueLepE [GeV]")
         ax.set_xlim(0.2, 2.0)

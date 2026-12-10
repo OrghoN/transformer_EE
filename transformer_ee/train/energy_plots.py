@@ -52,11 +52,26 @@ DEFAULT_RECO_ESTIMATORS: Dict[str, List[str]] = {
     "trueE": ["nueRecoE"],                    # kNueEnergy2024
 }
 
-# Fixed colour (and line style) per estimator slot, in order: transformer first, then the
-# standard estimators. The line style is a second encoding so the curves stay distinguishable
-# without colour.
-_COLOURS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
+# NOvA colour convention: the line cycle of the collaboration style sheet
+# (novasoft Utilities/novastyle.mplstyle), black first. Estimators are coloured by name, the same
+# in every νMM figure (magMomentAnaMacros/nummfit_py/nummfit/plotstyle.py): the transformer red,
+# shower calE blue, nueRecoLepE / nueRecoE green; anything else takes the rest of the cycle.
+# The line style is a second encoding (by slot) so the curves stay distinguishable without colour.
+NOVA_CYCLE = ["#000000", "#EE0000", "#0000EE", "#009E73", "#CC79A7", "#56B4E9", "#F0E442"]
+_COLOURS = NOVA_CYCLE[4:] + NOVA_CYCLE[:1]       # fallbacks for estimators without a fixed colour
 _LINESTYLES = ["-", "--", "-.", ":"]
+
+
+def estimator_colour(name: str, slot: int = 0) -> str:
+    """NOvA-cycle colour of an estimator, by name; slot picks a fallback for unknown names."""
+    n = name.lower()
+    if slot == 0 or n.startswith(("transformer", "n0", "pred")):
+        return NOVA_CYCLE[1]
+    if n.startswith("shwcale"):
+        return NOVA_CYCLE[2]
+    if n.startswith("nuereco"):
+        return NOVA_CYCLE[3]
+    return _COLOURS[slot % len(_COLOURS)]
 
 MIN_EVENTS_PER_BIN = 20
 
@@ -258,13 +273,13 @@ def draw_energy_dependence(binned: Dict[str, Dict[str, Dict[str, np.ndarray]]],
 
     for c, (sel_name, per_est) in enumerate(binned.items()):
         ax = axes[0, c]
-        ax.axhline(0.0, color="#555555", lw=1.0, ls="--")
+        ax.axhline(0.0, color="#666666", lw=1.0, ls="--")   # kGray+2
 
         n_est = len(per_est)
         centres = 0.5 * (edges[:-1] + edges[1:])
         widths = np.diff(edges)
         for k, (label, res) in enumerate(per_est.items()):
-            colour = _COLOURS[k % len(_COLOURS)]
+            colour = estimator_colour(label, k)
             med = np.asarray(res["median_pct_err"], dtype=float)
             q_lo = np.asarray(res["q25_pct_err"], dtype=float)
             q_hi = np.asarray(res["q75_pct_err"], dtype=float)
